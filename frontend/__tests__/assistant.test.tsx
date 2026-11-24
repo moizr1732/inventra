@@ -182,6 +182,19 @@ describe("Assistant error recovery", () => {
   });
 });
 
+describe("Assistant schema regression", () => {
+  it("shows the actionable migration message from the backend, not a generic failure", async () => {
+    const migrationMessage =
+      "The database schema is out of date. In the backend folder, run: alembic upgrade head";
+    api.sendAssistantMessage.mockRejectedValue(new ApiError(migrationMessage, 503));
+    render(<AssistantPage />);
+    await screen.findByText("Ask about your inventory");
+    send("Show outstanding purchase orders.");
+    expect(await screen.findByText(migrationMessage)).toBeInTheDocument();
+    expect(screen.queryByText("A database error occurred. The change was not saved.")).toBeNull();
+  });
+});
+
 describe("Assistant history", () => {
   it("restores the most recent conversation on load", async () => {
     api.getConversations.mockResolvedValue([
