@@ -91,13 +91,14 @@ def stock_risk_answer(db: Session, items: list[InventoryItem], explain: bool = F
 
 
 def risk_ranking_answer(db: Session):
+    """Returns (text, sources, shown_item_ids)."""
     rows = []
     for item in active_items(db):
         risk = get_item_stock_risk(db, item.id)
         if risk is not None:
             rows.append((risk, item))
     if not rows:
-        return "There are no active inventory items to assess.", ["Inventory database"]
+        return "There are no active inventory items to assess.", ["Inventory database"], []
     rows.sort(key=lambda r: (RISK_RANK[r[0]["risk_level"]], r[0]["days_of_cover"] if r[0]["days_of_cover"] is not None else Decimal("999999")))
     lines = []
     for risk, item in rows[:MAX_LIST]:
@@ -113,7 +114,8 @@ def risk_ranking_answer(db: Session):
         )
     needing = sum(1 for r, _ in rows if r["requires_replenishment"])
     header = f"Stock risk across {len(rows)} active items ({needing} need replenishment), most urgent first:"
-    return header + "\n" + "\n".join(lines), ["Inventory database", "Consumption analytics", "Stock-risk engine"]
+    shown = [item.id for _, item in rows[:MAX_LIST]]
+    return header + "\n" + "\n".join(lines), ["Inventory database", "Consumption analytics", "Stock-risk engine"], shown
 
 
 def forecast_answer(db: Session, item: InventoryItem):
@@ -228,16 +230,18 @@ def inventory_detail_answer(item: InventoryItem):
 
 
 def inventory_summary_answer(db: Session):
+    """Returns (text, sources, shown_item_ids)."""
     items = active_items(db)
     if not items:
-        return "There are no active inventory items.", ["Inventory database"]
+        return "There are no active inventory items.", ["Inventory database"], []
     lines = [
         f"- {i.item_code} ({i.item_name}): {fmt(i.available_quantity, 3, i.unit_of_measure)} available "
         f"of {fmt(i.on_hand_quantity, 3, i.unit_of_measure)} on hand."
         for i in items[:MAX_LIST]
     ]
     more = f"\nShowing {MAX_LIST} of {len(items)} items." if len(items) > MAX_LIST else ""
-    return f"Current inventory position ({len(items)} active items):\n" + "\n".join(lines) + more, ["Inventory database"]
+    shown = [i.id for i in items[:MAX_LIST]]
+    return f"Current inventory position ({len(items)} active items):\n" + "\n".join(lines) + more, ["Inventory database"], shown
 
 
 def valuation_answer(db: Session, item: InventoryItem | None):
@@ -284,3 +288,138 @@ def scenario_answer(db: Session, item: InventoryItem, percent: float):
         f"- Suggested order: {fmt(risk['suggested_order_quantity'], 3, unit)} now, {fmt(suggested, 3, unit)} in the scenario.",
         ["Stock-risk engine", "What-if simulation (not saved)"],
     )
+
+
+# ---- Analytical answers (read-only; every figure comes from the stored record) ----
+
+def data_quality_answer(db: Session, item: InventoryItem):
+    from app.assistant.data_quality import GENERAL_RULES, assess_item
+
+    assessed = assess_item(db, item)
+    findings = assessed["findings"]
+    facts = assessed["facts"]
+    unit = item.unit_of_measure
+    risk = get_item_stock_risk(db, item.id)
+    risk_line = (
+        f"Current stock-risk level: {RISK_LABELS[risk['risk_level']]}."
+        if risk is not None else ""
+    )
+
+    lines = [
+        f"Data-quality review for {item.item_code} ({item.item_name}), based on its stored values. "
+        "This review reads the record only; no records were changed.",
+        "",
+        f"Stored values: code '{item.item_code}', name '{item.item_name}', unit '{unit}', "
+        f"lead time {item.lead_time_days} days, safety stock {fmt(facts['safety_stock'], 3, unit)}, "
+        f"reorder level {fmt(facts['reorder_level'], 3, unit)}, unit cost {money(facts['unit_cost'])}, "
+        f"category {item.category or 'none'}, on hand {fmt(facts['on_hand'], 3, unit)}, "
+        f"reserved {fmt(facts['reserved'], 3, unit)}.",
+        f"Consumption records: {facts['consumption_records']}. Purchase orders: "
+        f"{facts['all_purchase_orders']} ({facts['open_purchase_orders']} open).",
+    ]
+    if not findings:
+        lines += ["", "No data-quality problems were found in the stored values."]
+    else:
+        lines += ["", f"Findings ({len(findings)}, most serious first):"]
+        for number, finding in enumerate(findings, start=1):
+            lines += [
+                f"{number}. [{finding.severity.title()}] {finding.observation}",
+                f"   Impact: {finding.impact}",
+                f"   Recommendation: {finding.recommendation}",
+            ]
+    replenishment = (
+        f"Replenishment effect: the reorder point is {fmt(facts['reorder_point'], 3, unit)} "
+        f"(average daily consumption {fmt(facts['average_daily_consumption'], 3, unit)} x lead time "
+        f"{item.lead_time_days} days, plus safety stock {fmt(facts['safety_stock'], 3, unit)}, or the "
+        f"reorder level if that is higher). "
+    )
+    lines += ["", replenishment + risk_line if risk_line else replenishment.rstrip()]
+    lines += [
+        "",
+        "Administrator handling: do not delete the record automatically. Confirm with the "
+        "record owner whether it is real, test or duplicate data. Correct the fields that are "
+        "wrong. If it is confirmed as test data, deactivate it only after no open purchase "
+        "orders or stock depend on it.",
+        "",
+        "Validation rules to add:",
+    ]
+    lines += [f"- {rule}" for rule, _, status in GENERAL_RULES if status == "recommended"]
+    return "\n".join(lines), ["Inventory database", "Data-quality review (read-only)"]
+
+
+def config_answer(db: Session, item: InventoryItem, field: str | None):
+    unit = item.unit_of_measure
+    risk = get_item_stock_risk(db, item.id)
+    rop = fmt(risk["calculated_reorder_point"], 3, unit) if risk else "not available"
+    avg = fmt(risk["average_daily_consumption"], 3, unit) if risk else "not available"
+
+    if field == "lead_time_days":
+        if item.lead_time_days == 0:
+            body = (
+                f"{item.item_code} ({item.item_name}) is stored with a lead time of 0 days. "
+                "The record does not say why. A zero lead time is valid for items made in-house, "
+                "but unusual for purchased items.\n"
+                f"Effect: the reorder point is average daily consumption ({avg}) x 0 days, plus "
+                f"safety stock ({fmt(item.safety_stock, 3, unit)}), which gives {rop}. Lead time "
+                "does not add any buffer, so replenishment is only triggered at that level."
+            )
+        else:
+            body = (
+                f"{item.item_code} ({item.item_name}) has a lead time of {item.lead_time_days} days. "
+                f"The reorder point is average daily consumption ({avg}) x {item.lead_time_days} days, "
+                f"plus safety stock ({fmt(item.safety_stock, 3, unit)}), which gives {rop}."
+            )
+        return body + "\nNo records were changed.", ["Inventory database", "Stock-risk engine"]
+
+    descriptions = {
+        "safety_stock": f"Safety stock is {fmt(item.safety_stock, 3, unit)}. It adds to the reorder point "
+                        f"as a buffer against demand above average, giving a reorder point of {rop}.",
+        "reorder_level": f"The configured reorder level is {fmt(item.reorder_level, 3, unit)}. The system "
+                         f"uses the higher of this and the calculated reorder point ({rop}).",
+        "unit_cost": f"The unit cost is {money(item.unit_cost)}. It is used to value stock "
+                     f"({money(Decimal(str(item.on_hand_quantity)) * Decimal(str(item.unit_cost)))} on hand).",
+        "unit_of_measure": f"Quantities are reported in '{unit}'. Every stock and order figure for this item "
+                           "uses this unit.",
+        "category": f"Category is {item.category or 'not recorded'}. It is used for grouping and filtering only.",
+        "reserved_quantity": f"Reserved stock is {fmt(item.reserved_quantity, 3, unit)}. It is subtracted from "
+                             "on-hand stock to give available stock.",
+    }
+    if field in descriptions:
+        return f"{item.item_code} ({item.item_name}): " + descriptions[field] + "\nNo records were changed.", \
+            ["Inventory database"]
+
+    settings_text = "\n".join([
+        f"- Lead time: {item.lead_time_days} days (drives the reorder point).",
+        f"- Safety stock: {fmt(item.safety_stock, 3, unit)} (buffer above average demand).",
+        f"- Reorder level: {fmt(item.reorder_level, 3, unit)} (minimum threshold).",
+        f"- Unit cost: {money(item.unit_cost)} (valuation).",
+        f"- Unit of measure: {unit}.",
+        f"- Category: {item.category or 'not recorded'}.",
+    ])
+    return (
+        f"Configuration of {item.item_code} ({item.item_name}):\n{settings_text}\n"
+        f"Reorder point: {rop}. No records were changed.",
+        ["Inventory database", "Stock-risk engine"],
+    )
+
+
+def validation_rules_answer(db: Session, item: InventoryItem | None):
+    from app.assistant.data_quality import GENERAL_RULES, assess_item
+
+    enforced = [(rule, by) for rule, by, status in GENERAL_RULES if status == "enforced"]
+    recommended = [rule for rule, _, status in GENERAL_RULES if status == "recommended"]
+    lines = ["Validation rules an administrator should check:", "", "Already enforced by the system:"]
+    lines += [f"- {rule}" for rule, _ in enforced]
+    lines += ["", "Recommended, not yet enforced:"]
+    lines += [f"- {rule}" for rule in recommended]
+    sources = ["Validation rule set (read-only)"]
+    if item is not None:
+        assessed = assess_item(db, item)
+        lines += ["", f"Checks against {item.item_code} ({item.item_name}):"]
+        if assessed["findings"]:
+            lines += [f"- [{f.severity.title()}] {f.observation}" for f in assessed["findings"]]
+        else:
+            lines.append("- No problems found in the stored values.")
+        sources.append("Inventory database")
+    lines += ["", "No records were changed."]
+    return "\n".join(lines), sources

@@ -2,11 +2,20 @@
 
 This layer turns a user message into a structured `Understanding`. It never
 reads business data and never calls an external service, so it works when
-Groq is disabled or unavailable.
+Groq is unavailable.
 
-Output describes what the user *asked for* (social act, intents, references,
-numbers). Deciding which items those references point to, and fetching the
-facts, happens in the engine using live database data.
+What it decides
+---------------
+* Social acts (greeting, thanks, small talk).
+* Whether the message asks Inventra to perform a business action. A write
+  request is an imperative sentence that starts with an action verb. Negated
+  sentences, questions, and analytical sentences that merely contain an
+  action word (for example the noun "record") are not write requests.
+* Analytical intents (data quality, configuration explanation, validation
+  rules, recommendations, general analysis) and the read-only intents
+  (risk, forecast, planning, purchase orders, inventory, valuation, what-if).
+* References: pronouns ("it", "this record"), ordinals ("the second one"),
+  and ambiguous phrases ("the other one").
 """
 from __future__ import annotations
 
@@ -14,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 
 INTENT_ORDER = ["risk", "forecast", "planning", "purchase_orders", "inventory", "valuation", "scenario"]
+ANALYTIC_INTENTS = {"data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"}
 
 # Words that never identify an inventory item on their own.
 STOPWORDS = {
@@ -23,12 +33,22 @@ STOPWORDS = {
     "show", "tell", "me", "is", "are", "do", "we", "have", "high", "low", "product",
     "products", "material", "materials", "new", "old", "one", "ones", "this", "that",
     "please", "can", "you", "its", "it", "reorder", "supplier", "cost", "value",
+    "record", "records", "data", "quality", "named", "called",
 }
 
-_GREETING = re.compile(
-    r"^(hi+|hello|hey+|hiya|howdy|greetings|good (morning|afternoon|evening|day)|"
-    r"assalam(?:u)?\s*(?:o)?\s*alaikum|salam)\b[\s,!.]*"
+# A sentence is a write request only if it starts with one of these verbs,
+# optionally after a politeness prefix such as "please" or "can you".
+WRITE_VERBS = (
+    r"(create|place|approve|cancel|delete|remove|update|change|modify|edit|raise|issue|receive|"
+    r"record|book|submit|add|set|correct|fix|adjust|reduce|increase|archive|deactivate|activate|"
+    r"write off|post)"
 )
+WRITE_PREFIX = (
+    r"^(?:(?:please|kindly|now|just)\s+|"
+    r"(?:can|could|would|will)\s+(?:you|we|i)\s+(?:please\s+)?|"
+    r"(?:go ahead and|i want you to|i need you to|i'd like you to|i would like you to|we need you to)\s+)*"
+)
+_WRITE_SENTENCE = re.compile(WRITE_PREFIX + WRITE_VERBS + r"\b")
 
 _PATTERNS = {
     "thanks": re.compile(r"\b(thanks|thank you|thx|ty|cheers|appreciate it|much appreciated)\b"),
@@ -42,17 +62,24 @@ _PATTERNS = {
         r"|\bhow (can|do|should) (you|i|we) (help|use)\b|^help\b|\bhelp me\b$|\bhow do i use\b"
     ),
     "identity": re.compile(r"\bwho are you\b|\bwhat are you\b|\bwhat is inventra\b"),
-    "write": re.compile(
-        r"\b(create|place|approve|cancel|delete|remove|update|change|modify|edit|raise|issue|receive|"
-        r"record|book|submit|add|set)\b"
+    "reassurance": re.compile(
+        r"\b(not asking you to|not asking (for|to)|do not (change|modify|delete|update|edit|alter)|"
+        r"don't (change|modify|delete|update|edit|alter)|nothing (will|should) (be )?(changed|modified|deleted)|"
+        r"without changing|no changes? (are|is) (needed|required))\b"
     ),
-    "write_question_prefix": re.compile(r"^(what|which|how|why|when|who|where|should|is|are|do|does)\b"),
     "risk": re.compile(
         r"\b(risks?|risky|at risk|shortages?|short|running out|run out|runs out|out of stock|stock ?out|"
         r"reorder|re-order|replenish\w*|restock\w*|low stock|critical|overstock\w*|enough|sufficient\w*|"
         r"buy more|purchase more|order more|need to (buy|purchase|order)|do we need|should we (buy|order|purchase)|"
         r"how much (to )?(buy|order|purchase)|reorder quantity|order quantity|suggested order|quantity to order|"
         r"cover|coverage|days of cover|running low)\b"
+    ),
+    # Strong risk wording. "Replenishment" alone is not enough to ask for a risk report.
+    "risk_strong": re.compile(
+        r"\b(risks?|risky|at risk|shortages?|running out|run out|runs out|out of stock|stock ?out|low stock|"
+        r"critical|overstock\w*|enough|sufficient\w*|buy more|purchase more|order more|need to (buy|purchase|order)|"
+        r"do we need|should we (buy|order|purchase)|how much (to )?(buy|order|purchase)|reorder quantity|"
+        r"order quantity|suggested order|quantity to order|running low|days of cover)\b"
     ),
     "forecast": re.compile(
         r"\b(forecasts?|forecasting|predict\w*|projections?|future demand|expected demand|"
@@ -81,6 +108,25 @@ _PATTERNS = {
         r"\b(why|explain|explanation|how (is|was|did) (that|it|this) (calculated|computed)|how do you calculate|"
         r"breakdown|reasoning|based on what|how calculated)\b"
     ),
+    # Analytical intents: questions about the quality and meaning of a record.
+    "data_quality": re.compile(
+        r"\b(data[- ]?quality|quality|valid|validity|invalid|placeholder|incomplete|suspicious|missing|"
+        r"unreliab\w*|reliab\w*|inconsisten\w*|plausib\w*|sanity|anomal\w*|corrupt\w*|bad data|"
+        r"data problems?|problems?|issues?|wrong|errors?)\b"
+    ),
+    "general_analysis": re.compile(r"\b(analy[sz]e|analysis|assess\w*|review|audit|inspect|examine|evaluate|diagnose|investigate)\b"),
+    "config_explain": re.compile(
+        r"\b(lead time|safety stock|reorder level|unit cost|unit of measure|category|reserved|configured|"
+        r"configuration|settings?|zero)\b"
+    ),
+    "validation_rules": re.compile(
+        r"\b(validat\w*|rules?|administrator|admin|governance|should be checked|should be reviewed|"
+        r"what should (be )?(checked|validated|reviewed))\b"
+    ),
+    "recommendation": re.compile(
+        r"\b(recommend\w*|what changes?|what (should|would) (you|we|i) (change|do|suggest)|suggest\w*|advice|"
+        r"next steps?|how should (we|i|an administrator) handle)\b"
+    ),
     "forecast_accuracy": re.compile(
         r"\b(forecast|prediction)s? (accuracy|vs\.?|versus|against) (actual|actuals|real)|"
         r"\b(compare|comparison)\b.*\b(forecast|predicted)\b.*\b(actual|consumption)\b|"
@@ -92,16 +138,29 @@ _PATTERNS = {
     "pronoun": re.compile(
         r"\b(it|its|it's|that one|this one|that item|this item|that product|this product|that material|"
         r"this material|the same one|the same item|the same product|the previous one|the last one|"
-        r"the previous item|that|this)\b"
+        r"the previous item|that|this|(?:the|this|that) (?:inventory )?(?:record|entry))\b"
     ),
-    "ambiguous_reference": re.compile(r"\b(the other (one|item|product)|another one|the second one|the first one)\b"),
+    "ambiguous_reference": re.compile(r"\b(the other (one|item|product)|another one)\b"),
+    "ordinal": re.compile(r"\b(first|second|third|fourth|fifth|last)\s+(one|item|product|record|material|entry|result)\b"),
     "percent": re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)"),
 }
+
+ORDINALS = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
+
+CONFIG_FIELDS = [
+    ("lead time", "lead_time_days"),
+    ("safety stock", "safety_stock"),
+    ("reorder level", "reorder_level"),
+    ("unit cost", "unit_cost"),
+    ("unit of measure", "unit_of_measure"),
+    ("category", "category"),
+    ("reserved", "reserved_quantity"),
+]
 
 
 @dataclass
 class Understanding:
-    social: str | None = None            # greeting | thanks | farewell | acknowledgement | how_are_you | capabilities | identity
+    social: str | None = None            # greeting | thanks | farewell | acknowledgement | how_are_you | capabilities | identity | reassurance
     greeting_with_request: bool = False  # e.g. "Hi, what is the risk on fabric?"
     write_request: bool = False
     unsupported: str | None = None       # forecast_accuracy | supplier_performance
@@ -109,7 +168,10 @@ class Understanding:
     explain: bool = False
     uses_pronoun: bool = False
     ambiguous_reference: bool = False
+    ordinal: int | None = None           # 0-based position in the last list; -1 means the last one
+    risk_strong: bool = False
     percent_change: float | None = None
+    config_field: str | None = None      # canonical field named in a configuration question
     text: str = ""
     cleaned: str = ""
 
@@ -123,12 +185,30 @@ def _has(name: str, text: str) -> bool:
     return bool(_PATTERNS[name].search(text))
 
 
+def is_write_request(text: str) -> bool:
+    """True only when a sentence starts with an action verb (an imperative request).
+
+    Negated sentences ("Do not change..."), questions ("Should we..."),
+    statements ("I am not asking you to change...") and analytical sentences
+    that merely contain an action word ("the inventory record") are not requests.
+    """
+    for sentence in re.split(r"[.!?;\n]+", text.lower()):
+        candidate = sentence.strip()
+        if candidate and _WRITE_SENTENCE.match(candidate):
+            return True
+    return False
+
+
 def understand(message: str) -> Understanding:
     raw = normalise(message)
     text = raw.lower()
     result = Understanding(text=raw)
 
-    greeting_match = _GREETING.match(text)
+    greeting_match = re.match(
+        r"^(hi+|hello|hey+|hiya|howdy|greetings|good (morning|afternoon|evening|day)|"
+        r"assalam(?:u)?\s*(?:o)?\s*alaikum|salam)\b[\s,!.]*",
+        text,
+    )
     remainder = text[greeting_match.end():].strip() if greeting_match else text
     remainder = re.sub(r"^(there|team|again|inventra)[\s,!.]*", "", remainder).strip()
 
@@ -165,28 +245,58 @@ def understand(message: str) -> Understanding:
     elif _has("supplier_performance", remainder):
         result.unsupported = "supplier_performance"
 
-    if _has("write", remainder) and not _PATTERNS["write_question_prefix"].match(remainder) and "what if" not in remainder:
-        result.write_request = True
+    result.write_request = is_write_request(remainder) and "what if" not in remainder
 
     intents = [name for name in INTENT_ORDER if _has(name, remainder)]
-    # "inventory" is a generic word; drop it when a more specific intent exists.
-    if "inventory" in intents and len(intents) > 1:
-        intents.remove("inventory")
-    if _has("summary", remainder) and "inventory" not in intents:
-        intents.append("inventory")
-    if "purchase_orders" in intents and "risk" in intents and "outstanding" not in remainder:
-        pass  # both may be asked together; keep both.
+    analytic = []
+    for name in ("data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"):
+        if _has(name, remainder):
+            analytic.append(name)
+    result.explain = _has("explain", remainder)
+
+    # A configuration question is only a configuration question when it asks for an explanation.
+    if "config_explain" in analytic and not (result.explain or "why" in remainder):
+        analytic.remove("config_explain")
+
+    result.risk_strong = _has("risk_strong", remainder)
+    intents.extend(analytic)
+
+    if analytic:
+        # Analytical questions are answered from the item's stored values. Incidental
+        # words ("replenishment calculations", "inventory record") must not pull in
+        # unrelated stock-risk or inventory-summary output.
+        if not result.risk_strong:
+            intents = [i for i in intents if i != "risk"]
+        intents = [i for i in intents if i not in ("inventory", "summary")]
+    else:
+        # "inventory" is a generic word; drop it when a more specific intent exists.
+        if "inventory" in intents and len(intents) > 1:
+            intents.remove("inventory")
+        if _has("summary", remainder) and "inventory" not in intents:
+            intents.append("inventory")
 
     result.intents = intents
-    result.explain = _has("explain", remainder)
     result.uses_pronoun = _has("pronoun", remainder)
     result.ambiguous_reference = _has("ambiguous_reference", remainder)
+
+    ordinal = _PATTERNS["ordinal"].search(remainder)
+    if ordinal:
+        result.ordinal = ORDINALS[ordinal.group(1)]
+
+    for phrase, canonical in CONFIG_FIELDS:
+        if phrase in remainder:
+            result.config_field = canonical
+            break
 
     pct = _PATTERNS["percent"].search(remainder)
     if pct:
         result.percent_change = float(pct.group(1))
         if re.search(r"\b(decrease|drop|reduc|fall|decline|go down|lower)\w*", remainder):
             result.percent_change = -result.percent_change
+
+    # Reassurance ("I am not asking you to change anything") with no other request.
+    if not result.write_request and not intents and _has("reassurance", remainder):
+        result.social = "reassurance"
 
     return result
 

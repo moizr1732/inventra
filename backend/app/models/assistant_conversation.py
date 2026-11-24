@@ -40,6 +40,10 @@ class AssistantConversation(Base):
         nullable=True,
     )
 
+    # Comma-separated IDs of the items listed in the last answer, in order, so that
+    # follow-ups such as "the second one" can refer to them. IDs only; never facts.
+    context_item_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # Watermark: the last user message folded into `summary`.
     summarized_through_id: Mapped[int | None] = mapped_column(
         nullable=True,

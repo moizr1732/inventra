@@ -113,6 +113,8 @@ def chat_with_assistant(request: AssistantRequest, db: Session = Depends(get_db)
 
         save_message(db, conversation.id, "assistant", result.answer, intent=result.intent)
         conversation.context_item_id = result.context_item_id
+        if result.context_item_ids is not None:
+            conversation.context_item_ids = ",".join(str(i) for i in result.context_item_ids) or None
         refresh_conversation_summary(db, conversation)
         conversation.updated_at = datetime.now(timezone.utc)
         db.commit()

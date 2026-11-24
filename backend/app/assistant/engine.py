@@ -22,7 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant import answers as A
-from app.assistant.understanding import Understanding, find_item_tokens, understand
+from app.assistant.understanding import ANALYTIC_INTENTS, Understanding, find_item_tokens, understand
 from app.models import AssistantConversation, InventoryItem
 from app.services.groq_service import detect_intent
 
@@ -36,6 +36,7 @@ SOCIAL_REPLIES = {
     "thanks": "You're welcome! Let me know if you'd like to look at another item.",
     "farewell": "Goodbye! Your conversation is saved, so you can pick it up any time.",
     "acknowledgement": "Glad that helps. What would you like to look at next?",
+    "reassurance": "Understood. I only read and analyse information; I won't change any records. What would you like me to look at?",
     "identity": "I'm the Inventra assistant. I answer questions about your inventory, stock risk, demand forecasts and purchase orders, using live data.",
 }
 
@@ -70,7 +71,8 @@ UNSUPPORTED_REPLIES = {
 
 UNKNOWN_REPLY = (
     "I'm not sure what you're asking. I can help with stock levels, stock risk and reorder quantities, "
-    "demand forecasts, planning demand and purchase orders. "
+    "demand forecasts, planning demand and purchase orders, and I can review an item's stored data for "
+    "quality problems or explain its configuration. "
     "Try asking: \"Do we need to buy more Cotton Fabric?\" or type \"What can you do?\" for more examples."
 )
 
@@ -83,6 +85,13 @@ class EngineResult:
     intent: str
     sources: list[str] = field(default_factory=list)
     context_item_id: int | None = None
+    # Items listed in this answer, in order, so "the second one" can refer back.
+    # None means the list is unchanged.
+    context_item_ids: list[int] | None = None
+
+
+def parse_item_ids(raw: str | None) -> list[int]:
+    return [int(part) for part in (raw or "").split(",") if part.strip().isdigit()]
 
 
 def _clarify_item(db: Session, prefix: str) -> str:
@@ -118,6 +127,14 @@ def _resolve_items(db: Session, u: Understanding, conversation: AssistantConvers
         if len(top) == 1:
             return [by_id[top[0]]], [], None
         return [], [by_id[i] for i in top], None
+
+    if u.ordinal is not None:
+        listed = parse_item_ids(conversation.context_item_ids)
+        if listed and -len(listed) <= u.ordinal < len(listed):
+            item = by_id.get(listed[u.ordinal])
+            if item is not None:
+                return [item], [], None
+        return [], [], "no_list"
 
     if u.ambiguous_reference:
         return [], [], "ambiguous"
@@ -206,6 +223,12 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
             "Which item do you mean? Please name it or give its item code.",
             "clarification", ["Inventra assistant"], conversation.context_item_id,
         )
+    if reference_problem == "no_list":
+        return EngineResult(
+            "I don't have a list from our conversation to refer to yet. Ask for a list first, "
+            "for example \"Which products are at risk of running out?\", then ask about \"the second one\".",
+            "clarification", ["Inventra assistant"], conversation.context_item_id,
+        )
     if reference_problem == "no_context":
         return EngineResult(
             _clarify_item(db, "I'm not sure which item you mean, because we haven't discussed one yet."),
@@ -222,6 +245,12 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
     intents = _merge(intents, groq_intents)
     if not items and groq_item_query:
         items = _resolve_item_query(db, groq_item_query)
+
+    # 3c. Analytical questions are answered from the item's stored values, not as
+    # inventory details or stock-risk output.
+    analytic = [i for i in intents if i in ANALYTIC_INTENTS]
+    if analytic:
+        return _answer_analytic(db, conversation, u, items, analytic)
 
     # 3b. Follow-ups such as "What if demand increases by 20%?" apply to the current item.
     if not items and not ambiguous and intents and any(i in ("forecast", "planning", "scenario") for i in intents):
@@ -249,6 +278,7 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
     sources: list[str] = []
     used: list[str] = []
     needs_item_notes: list[str] = []
+    listed_ids: list[int] | None = None
 
     for intent in ("risk", "forecast", "planning", "inventory", "valuation", "purchase_orders", "scenario"):
         if intent not in intents:
@@ -257,8 +287,10 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
             if intent == "risk":
                 if items:
                     text, src = A.stock_risk_answer(db, items, explain=u.explain)
+                    listed_ids = [i.id for i in items]
                 else:
-                    text, src = A.risk_ranking_answer(db)
+                    text, src, shown = A.risk_ranking_answer(db)
+                    listed_ids = shown
             elif intent == "forecast":
                 if not items:
                     needs_item_notes.append(_clarify_item(db, "Which item would you like a forecast for?"))
@@ -278,7 +310,8 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
                     text = "\n\n".join(A.inventory_detail_answer(i)[0] for i in items[:MAX_ITEMS_PER_MESSAGE])
                     src = ["Inventory database"]
                 else:
-                    text, src = A.inventory_summary_answer(db)
+                    text, src, shown = A.inventory_summary_answer(db)
+                    listed_ids = shown
             elif intent == "valuation":
                 text, src = A.valuation_answer(db, items[0] if len(items) == 1 else None)
             elif intent == "purchase_orders":
@@ -306,9 +339,61 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
         return EngineResult(UNKNOWN_REPLY, "clarification", ["Inventra assistant"], conversation.context_item_id)
 
     new_context = items[0].id if items else conversation.context_item_id
+    if listed_ids is None and len(items) > 1:
+        listed_ids = [i.id for i in items]
     return EngineResult(
         answer="\n\n".join(sections),
         intent="+".join(used) if used else "clarification",
         sources=sources or ["Inventra assistant"],
         context_item_id=new_context,
+        context_item_ids=listed_ids,
+    )
+
+
+ANALYTIC_PRIORITY = ["data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"]
+
+
+def _answer_analytic(db: Session, conversation: AssistantConversation, u: Understanding,
+                     items: list[InventoryItem], analytic: list[str]) -> EngineResult:
+    """Answer an analytical question from the stored record. Read-only."""
+    chosen = next(name for name in ANALYTIC_PRIORITY if name in analytic)
+    context = items[0].id if items else conversation.context_item_id
+    try:
+        if chosen == "config_explain":
+            if not items:
+                return EngineResult(
+                    _clarify_item(db, "Which item's configuration would you like me to explain?"),
+                    "clarification", ["Inventra assistant"], conversation.context_item_id,
+                )
+            text, sources = A.config_answer(db, items[0], u.config_field)
+        elif chosen in ("data_quality", "general_analysis"):
+            if not items:
+                return EngineResult(
+                    _clarify_item(db, "Which item should I review? Name it or give its item code."),
+                    "clarification", ["Inventra assistant"], conversation.context_item_id,
+                )
+            parts = [A.data_quality_answer(db, i) for i in items[:MAX_ITEMS_PER_MESSAGE]]
+            text = "\n\n".join(t for t, _ in parts)
+            sources = []
+            for _, src in parts:
+                sources.extend(s for s in src if s not in sources)
+        elif chosen == "recommendation" and items:
+            text, sources = A.data_quality_answer(db, items[0])
+        else:
+            text, sources = A.validation_rules_answer(db, items[0] if items else None)
+    except SQLAlchemyError:
+        raise
+    except Exception:
+        logger.exception("Analytical answer failed for %s", chosen)
+        return EngineResult(
+            "I ran into a problem reviewing that record. Please try again.",
+            "error", ["Inventra assistant"], conversation.context_item_id,
+        )
+
+    return EngineResult(
+        answer=text,
+        intent=chosen,
+        sources=sources,
+        context_item_id=context,
+        context_item_ids=[i.id for i in items[:MAX_ITEMS_PER_MESSAGE]] or None,
     )

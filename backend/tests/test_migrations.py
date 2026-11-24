@@ -40,4 +40,4 @@ def test_migration_head_is_current(alembic_cfg):
     from alembic.script import ScriptDirectory
 
     head = ScriptDirectory.from_config(alembic_cfg).get_current_head()
-    assert head == "c4f1a7e9d2b3"
+    assert head == "d5a9e3f1b2c4"
