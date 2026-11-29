@@ -105,6 +105,14 @@ def _clarify_item(db: Session, prefix: str) -> str:
     return f"{prefix} Please give me the item's name or code{hint}."
 
 
+def _ordinal_item(by_id: dict, conversation: AssistantConversation, ordinal: int):
+    """The item at this position in the last list shown, or None."""
+    listed = parse_item_ids(conversation.context_item_ids)
+    if listed and -len(listed) <= ordinal < len(listed):
+        return by_id.get(listed[ordinal])
+    return None
+
+
 def _resolve_items(db: Session, u: Understanding, conversation: AssistantConversation):
     """Return (items, ambiguous_options, reference_problem)."""
     active = list(
@@ -118,22 +126,32 @@ def _resolve_items(db: Session, u: Understanding, conversation: AssistantConvers
     candidates = [(i.id, i.item_code, i.item_name) for i in active]
 
     full_ids, partial = find_item_tokens(u.text, candidates)
-    if full_ids:
-        return [by_id[i] for i in full_ids[:MAX_ITEMS_PER_MESSAGE]], [], None
 
-    if partial:
+    named: list[InventoryItem] | None = None
+    if full_ids:
+        named = [by_id[i] for i in full_ids[:MAX_ITEMS_PER_MESSAGE]]
+    elif partial:
         best = max(partial.values())
         top = [i for i, score in partial.items() if score == best]
-        if len(top) == 1:
-            return [by_id[top[0]]], [], None
-        return [], [by_id[i] for i in top], None
+        if len(top) != 1:
+            return [], [by_id[i] for i in top], None
+        named = [by_id[top[0]]]
+
+    if named is not None:
+        # "Compare Cotton Fabric with the first item": the named item plus the
+        # item at that position in the last list shown.
+        if u.compare and u.ordinal is not None:
+            ref = _ordinal_item(by_id, conversation, u.ordinal)
+            if ref is None:
+                return named, [], "no_list"
+            if ref.id not in {i.id for i in named}:
+                named = named + [ref]
+        return named[:MAX_ITEMS_PER_MESSAGE], [], None
 
     if u.ordinal is not None:
-        listed = parse_item_ids(conversation.context_item_ids)
-        if listed and -len(listed) <= u.ordinal < len(listed):
-            item = by_id.get(listed[u.ordinal])
-            if item is not None:
-                return [item], [], None
+        item = _ordinal_item(by_id, conversation, u.ordinal)
+        if item is not None:
+            return [item], [], None
         return [], [], "no_list"
 
     if u.ambiguous_reference:
@@ -233,6 +251,29 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
         return EngineResult(
             _clarify_item(db, "I'm not sure which item you mean, because we haven't discussed one yet."),
             "clarification", ["Inventra assistant"], conversation.context_item_id,
+        )
+
+    # 3-compare. Side-by-side view of two or three items. Comparisons that ask for
+    # risk, forecast, planning, etc. fall through to those answers, which already
+    # handle several items.
+    if u.compare and not any(
+        i in u.intents for i in ("risk", "forecast", "planning", "purchase_orders", "valuation", "scenario")
+    ):
+        if len(items) < 2:
+            return EngineResult(
+                "Which two items would you like me to compare? Name both, or ask for a list first "
+                "and then say, for example, \"compare Cotton Fabric with the first item\".",
+                "clarification", ["Inventra assistant"], conversation.context_item_id,
+            )
+        compared = items[:MAX_ITEMS_PER_MESSAGE]
+        header = "Comparison of " + " and ".join(f"{i.item_code} ({i.item_name})" for i in compared) + ":"
+        body = "\n\n".join(A.inventory_detail_answer(i)[0] for i in compared)
+        return EngineResult(
+            answer=header + "\n\n" + body,
+            intent="inventory",
+            sources=["Inventory database"],
+            context_item_id=compared[0].id,
+            context_item_ids=[i.id for i in compared],
         )
 
     intents = list(u.intents)

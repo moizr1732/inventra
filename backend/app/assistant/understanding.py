@@ -142,6 +142,7 @@ _PATTERNS = {
     ),
     "ambiguous_reference": re.compile(r"\b(the other (one|item|product)|another one)\b"),
     "ordinal": re.compile(r"\b(first|second|third|fourth|fifth|last)\s+(one|item|product|record|material|entry|result)\b"),
+    "compare": re.compile(r"\b(compare|comparison|versus|vs\.?|difference between)\b"),
     "percent": re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)"),
 }
 
@@ -169,6 +170,7 @@ class Understanding:
     uses_pronoun: bool = False
     ambiguous_reference: bool = False
     ordinal: int | None = None           # 0-based position in the last list; -1 means the last one
+    compare: bool = False                # asks to compare two or more items
     risk_strong: bool = False
     percent_change: float | None = None
     config_field: str | None = None      # canonical field named in a configuration question
@@ -282,6 +284,9 @@ def understand(message: str) -> Understanding:
     ordinal = _PATTERNS["ordinal"].search(remainder)
     if ordinal:
         result.ordinal = ORDINALS[ordinal.group(1)]
+
+    # A comparison of items. Forecast-vs-actual comparisons stay "unsupported".
+    result.compare = _has("compare", remainder) and result.unsupported is None
 
     for phrase, canonical in CONFIG_FIELDS:
         if phrase in remainder:
