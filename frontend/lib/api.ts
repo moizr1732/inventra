@@ -315,3 +315,20 @@ export function toNumber(value: Quantity | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
 }
+
+/**
+ * Nullable variant of toNumber. Missing or invalid values return null
+ * instead of 0. A real 0 is preserved.
+ */
+export function toNullableNumber(
+  value: Quantity | null | undefined
+): number | null {
+  if (value === null || value === undefined) return null;
+
+  if (typeof value === "string" && value.trim() === "") {
+    return null;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
