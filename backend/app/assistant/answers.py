@@ -1,6 +1,7 @@
 """Answer builders. Every figure shown to the user comes from PostgreSQL via
 the existing domain services. Nothing here is remembered from conversation
 history and nothing is invented: when data is missing the text says so."""
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -8,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.assistant.data_quality import is_placeholder
 from app.forecasting.demand_forecast import generate_three_month_forecast
 from app.forecasting.planning_demand import get_planning_demand
 from app.inventory.policy import RISK_RANK, calculate_reorder_point, classify_risk, calculate_days_of_cover, calculate_suggested_order, quantize_qty
@@ -92,14 +94,45 @@ def stock_risk_answer(db: Session, items: list[InventoryItem], explain: bool = F
 
 def risk_ranking_answer(db: Session):
     """Returns (text, sources, shown_item_ids)."""
+    eligible_items = [
+        item
+        for item in active_items(db)
+        if not any(
+            is_placeholder(value)
+            for value in (item.item_code, item.item_name, item.unit_of_measure)
+        )
+    ]
+
+    if not eligible_items:
+        return (
+            "There are no eligible inventory items to assess for stock risk. "
+            "Review data quality before operational risk ranking.",
+            ["Inventory database", "Data-quality checks"],
+            [],
+        )
+
     rows = []
-    for item in active_items(db):
+    for item in eligible_items:
         risk = get_item_stock_risk(db, item.id)
         if risk is not None:
             rows.append((risk, item))
+
     if not rows:
-        return "There are no active inventory items to assess.", ["Inventory database"], []
-    rows.sort(key=lambda r: (RISK_RANK[r[0]["risk_level"]], r[0]["days_of_cover"] if r[0]["days_of_cover"] is not None else Decimal("999999")))
+        return (
+            "No eligible inventory items have calculable stock risk.",
+            ["Inventory database", "Stock-risk engine"],
+            [],
+        )
+
+    rows.sort(
+        key=lambda r: (
+            RISK_RANK[r[0]["risk_level"]],
+            r[0]["days_of_cover"]
+            if r[0]["days_of_cover"] is not None
+            else Decimal("999999"),
+        )
+    )
+
     lines = []
     for risk, item in rows[:MAX_LIST]:
         status = RISK_LABELS[risk["risk_level"]]
@@ -112,10 +145,20 @@ def risk_ranking_answer(db: Session):
             f"{fmt(risk['available_quantity'], 3, item.unit_of_measure)} available; "
             f"{fmt(risk['days_of_cover'], 1, 'days')} of cover{order}."
         )
+
     needing = sum(1 for r, _ in rows if r["requires_replenishment"])
-    header = f"Stock risk across {len(rows)} active items ({needing} need replenishment), most urgent first:"
+    count_label = "eligible item" if len(rows) == 1 else "eligible items"
+    header = (
+        f"Stock risk across {len(rows)} {count_label} "
+        f"({needing} need replenishment), most urgent first:"
+    )
     shown = [item.id for _, item in rows[:MAX_LIST]]
-    return header + "\n" + "\n".join(lines), ["Inventory database", "Consumption analytics", "Stock-risk engine"], shown
+
+    return (
+        header + "\n" + "\n".join(lines),
+        ["Inventory database", "Consumption analytics", "Stock-risk engine"],
+        shown,
+    )
 
 
 def forecast_answer(db: Session, item: InventoryItem):

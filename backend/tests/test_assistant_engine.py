@@ -105,8 +105,18 @@ def test_risk_question_without_item_ranks_all_items(client, cotton):
     make_item(client, code="LIN-001", name="Linen Fabric", on_hand=500)
     body = chat(client, "Which products are at risk of running out?")
     assert body["intent"] == "risk"
-    assert "Stock risk across 2 active items" in body["answer"]
+    assert "Stock risk across 2 eligible items" in body["answer"]
 
+def test_risk_ranking_excludes_placeholder_records_but_keeps_valid_items(client, cotton):
+    make_item(client, code="string", name="string", unit="string", on_hand=0,
+              lead_time_days=0, unit_cost=0)
+
+    body = chat(client, "Which products are at risk of running out?")
+
+    assert body["intent"] == "risk"
+    assert "FAB-001" in body["answer"]
+    assert "string" not in body["answer"]
+    assert "Stock risk across 1 eligible item" in body["answer"]
 
 def test_inventory_summary_lists_active_items(client, cotton):
     body = chat(client, "Show me the inventory overview")
