@@ -8,7 +8,6 @@ on every run.
 import os
 
 os.environ.setdefault("POSTGRES_USER", "postgres")
-os.environ.setdefault("POSTGRES_PASSWORD", "testpass")
 os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
 os.environ.setdefault("POSTGRES_PORT", "5432")
 os.environ.setdefault("POSTGRES_DB", "inventra_test")
@@ -49,9 +48,10 @@ def clean_tables():
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE assistant_messages, assistant_conversations, forecast_overrides, "
-                "inventory_consumption, purchase_orders, inventory_items RESTART IDENTITY CASCADE"
-            )
+                    "TRUNCATE assistant_messages, assistant_conversations, forecast_overrides, "
+                    "inventory_consumption, purchase_orders, inventory_transactions, "
+                    "inventory_items RESTART IDENTITY CASCADE"
+)
         )
     yield
 

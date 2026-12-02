@@ -22,7 +22,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-INTENT_ORDER = ["risk", "forecast", "planning", "purchase_orders", "inventory", "valuation", "scenario"]
+INTENT_ORDER = [
+    "transactions",
+    "risk",
+    "forecast",
+    "planning",
+    "purchase_orders",
+    "inventory",
+    "valuation",
+    "scenario",
+]
 ANALYTIC_INTENTS = {"data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"}
 
 # Words that never identify an inventory item on their own.
@@ -51,6 +60,10 @@ WRITE_PREFIX = (
 _WRITE_SENTENCE = re.compile(WRITE_PREFIX + WRITE_VERBS + r"\b")
 
 _PATTERNS = {
+        "transactions": re.compile(
+        r"\b(transactions?|transaction history|transaction records?|"
+        r"adjustment history|adjustments?|inventory movements?|stock movements?)\b"
+    ),
     "thanks": re.compile(r"\b(thanks|thank you|thx|ty|cheers|appreciate it|much appreciated)\b"),
     "farewell": re.compile(r"\b(bye|goodbye|good ?bye|see you|see ya|cya|that's all|thats all|that is all|no more questions)\b"),
     "acknowledgement": re.compile(
@@ -251,6 +264,10 @@ def understand(message: str) -> Understanding:
 
     intents = [name for name in INTENT_ORDER if _has(name, remainder)]
     analytic = []
+    # Transaction-history questions must not be routed as planning demand
+    # merely because they mention adjustments.
+    if "transactions" in intents:
+        intents = [i for i in intents if i != "planning"]
     for name in ("data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"):
         if _has(name, remainder):
             analytic.append(name)

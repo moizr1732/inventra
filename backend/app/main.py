@@ -2,7 +2,7 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
+from app.api.transactions import router as transactions_router
 from app.api.assistant import router as assistant_router
 from app.api.consumption import router as consumption_router
 from app.api.forecasting import router as forecasting_router
@@ -33,9 +33,10 @@ register_error_handlers(app)
 app.include_router(health_router)
 app.include_router(inventory_router)
 app.include_router(consumption_router)
+app.include_router(transactions_router)
+app.include_router(purchase_orders_router)
 app.include_router(forecasting_router)
 app.include_router(assistant_router)
-app.include_router(purchase_orders_router)
 
 
 @app.get("/")

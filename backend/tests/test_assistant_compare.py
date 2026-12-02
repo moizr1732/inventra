@@ -15,6 +15,12 @@ def _two_items(client):
     make_item(client, code="FAB-001", name="Cotton Fabric", unit="m")
     make_item(client, code="BLT-002", name="Steel Bolts", unit="pcs")
 
+def _steel_first_cotton_second(client):
+    make_item(client, code="BLT-002", name="Steel Bolts", unit="pcs")
+    make_item(client, code="FAB-001", name="Cotton Fabric", unit="m")
+
+    listing = _chat(client, "List all inventory items")
+    return listing["conversation_id"]
 
 def test_compare_named_item_with_first_item_from_the_last_list(client):
     _two_items(client)
@@ -73,3 +79,45 @@ def test_comparison_is_read_only(client):
     _chat(client, "Compare Cotton Fabric and Steel Bolts")
 
     assert count_rows("inventory_items") == before
+
+
+
+def test_single_item_risk_followup_preserves_previous_list(client):
+    cid = _steel_first_cotton_second(client)
+
+    second = _chat(client, "What about the second item?", cid)
+    assert "FAB-001" in second["answer"]
+
+    risk = _chat(client, "Is Cotton Fabric at risk?", cid)
+    assert "FAB-001" in risk["answer"]
+
+    reply = _chat(
+        client,
+        "Compare Cotton Fabric with the first item",
+        cid,
+    )
+
+    assert reply["answer"].startswith("Comparison of")
+    assert "FAB-001" in reply["answer"]
+    assert "BLT-002" in reply["answer"]
+
+
+def test_single_item_analytic_followup_preserves_previous_list(client):
+    cid = _steel_first_cotton_second(client)
+
+    review = _chat(
+        client,
+        "Analyze the data quality of Cotton Fabric",
+        cid,
+    )
+    assert "FAB-001" in review["answer"]
+
+    reply = _chat(
+        client,
+        "Compare Cotton Fabric with the first item",
+        cid,
+    )
+
+    assert reply["answer"].startswith("Comparison of")
+    assert "FAB-001" in reply["answer"]
+    assert "BLT-002" in reply["answer"]

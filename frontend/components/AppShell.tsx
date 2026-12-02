@@ -7,6 +7,7 @@ import {
   AlertCircle,
   Boxes,
   HelpCircle,
+  History,
   Menu,
   Package,
   ShieldCheck,
@@ -21,6 +22,7 @@ type NavItem = { label: string; href: string; icon: LucideIcon };
 export const NAVIGATION: NavItem[] = [
   { label: "Dashboard", href: "/", icon: Boxes },
   { label: "Inventory", href: "/inventory", icon: Package },
+  { label: "Transaction History", href: "/transactions", icon: History },
   { label: "Forecasting", href: "/forecasting", icon: TrendingUp },
   { label: "Purchase Orders", href: "/purchase-orders", icon: ShoppingCart },
   { label: "AI Assistant", href: "/assistant", icon: ShieldCheck },

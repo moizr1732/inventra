@@ -88,6 +88,9 @@ class EngineResult:
     # Items listed in this answer, in order, so "the second one" can refer back.
     # None means the list is unchanged.
     context_item_ids: list[int] | None = None
+    # Transaction filters only; never stores quantities or answer results.
+    # None means existing transaction context is unchanged.
+    context_transaction_filters: dict | None = None
 
 
 def parse_item_ids(raw: str | None) -> list[int]:
@@ -212,62 +215,148 @@ def _resolve_item_query(db: Session, item_query: str) -> list[InventoryItem]:
     return [by_id[i] for i in full_ids[:1]]
 
 
-def handle_message(db: Session, conversation: AssistantConversation, message: str) -> EngineResult:
+
+def handle_message(
+    db: Session,
+    conversation: AssistantConversation,
+    message: str,
+) -> EngineResult:
     u = understand(message)
 
     # 1. Social acts.
     if u.social == "capabilities":
-        return EngineResult(CAPABILITIES_TEXT, "help", ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            CAPABILITIES_TEXT,
+            "help",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
     if u.social:
-        return EngineResult(SOCIAL_REPLIES.get(u.social, UNKNOWN_REPLY), u.social, ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            SOCIAL_REPLIES.get(u.social, UNKNOWN_REPLY),
+            u.social,
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
 
     # 2. Read-only boundary.
     if u.write_request:
-        return EngineResult(WRITE_REPLY, "unsupported_action", ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            WRITE_REPLY,
+            "unsupported_action",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
     if u.unsupported:
-        return EngineResult(UNSUPPORTED_REPLIES[u.unsupported], "unsupported", ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            UNSUPPORTED_REPLIES[u.unsupported],
+            "unsupported",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
+
+    # Transaction history uses a separate dataset from current inventory.
+    # Handle it before inventory-item resolution and Groq classification.
+    if "transactions" in u.intents:
+        answer, sources, filters = A.inventory_transactions_answer_with_context(
+            db,
+            message,
+            conversation.context_transaction_filters,
+        )
+        return EngineResult(
+            answer,
+            "transactions",
+            sources,
+            conversation.context_item_id,
+            context_transaction_filters=filters,
+        )
 
     # 3. Item resolution.
-    items, ambiguous, reference_problem = _resolve_items(db, u, conversation)
+    items, ambiguous, reference_problem = _resolve_items(
+        db, u, conversation
+    )
 
     if ambiguous:
-        names = "; ".join(f"{i.item_code} ({i.item_name})" for i in ambiguous)
+        names = "; ".join(
+            f"{i.item_code} ({i.item_name})"
+            for i in ambiguous
+        )
         return EngineResult(
             f"That matches more than one item: {names}. Which one do you mean?",
-            "clarification", ["Inventory database"], conversation.context_item_id,
+            "clarification",
+            ["Inventory database"],
+            conversation.context_item_id,
         )
+
     if reference_problem == "ambiguous":
         return EngineResult(
             "Which item do you mean? Please name it or give its item code.",
-            "clarification", ["Inventra assistant"], conversation.context_item_id,
-        )
-    if reference_problem == "no_list":
-        return EngineResult(
-            "I don't have a list from our conversation to refer to yet. Ask for a list first, "
-            "for example \"Which products are at risk of running out?\", then ask about \"the second one\".",
-            "clarification", ["Inventra assistant"], conversation.context_item_id,
-        )
-    if reference_problem == "no_context":
-        return EngineResult(
-            _clarify_item(db, "I'm not sure which item you mean, because we haven't discussed one yet."),
-            "clarification", ["Inventra assistant"], conversation.context_item_id,
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
         )
 
-    # 3-compare. Side-by-side view of two or three items. Comparisons that ask for
-    # risk, forecast, planning, etc. fall through to those answers, which already
-    # handle several items.
+    if reference_problem == "no_list":
+        return EngineResult(
+            "I don't have a list from our conversation to refer to yet. "
+            "Ask for a list first, for example "
+            "\"Which products are at risk of running out?\", "
+            "then ask about \"the second one\".",
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
+    if reference_problem == "no_context":
+        return EngineResult(
+            _clarify_item(
+                db,
+                "I'm not sure which item you mean, because we haven't discussed one yet.",
+            ),
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
+    # 3. Comparison.
+    # Compare two or three items unless the request needs a specific
+    # analytical calculation handled by another intent.
     if u.compare and not any(
-        i in u.intents for i in ("risk", "forecast", "planning", "purchase_orders", "valuation", "scenario")
+        i in u.intents
+        for i in (
+            "risk",
+            "forecast",
+            "planning",
+            "purchase_orders",
+            "valuation",
+            "scenario",
+        )
     ):
         if len(items) < 2:
             return EngineResult(
-                "Which two items would you like me to compare? Name both, or ask for a list first "
-                "and then say, for example, \"compare Cotton Fabric with the first item\".",
-                "clarification", ["Inventra assistant"], conversation.context_item_id,
+                "Which two items would you like me to compare? "
+                "Name both, or ask for a list first and then say, "
+                "for example, \"compare Cotton Fabric with the first item\".",
+                "clarification",
+                ["Inventra assistant"],
+                conversation.context_item_id,
             )
+
         compared = items[:MAX_ITEMS_PER_MESSAGE]
-        header = "Comparison of " + " and ".join(f"{i.item_code} ({i.item_name})" for i in compared) + ":"
-        body = "\n\n".join(A.inventory_detail_answer(i)[0] for i in compared)
+
+        header = "Comparison of " + " and ".join(
+            f"{i.item_code} ({i.item_name})"
+            for i in compared
+        ) + ":"
+
+        body = "\n\n".join(
+            A.inventory_detail_answer(i)[0]
+            for i in compared
+        )
+
         return EngineResult(
             answer=header + "\n\n" + body,
             intent="inventory",
@@ -278,157 +367,383 @@ def handle_message(db: Session, conversation: AssistantConversation, message: st
 
     intents = list(u.intents)
 
-    # 3a. Groq classification (existing service, unchanged). It sees only the latest
-    # message: no database records and no earlier conversation text are sent.
-    groq_intents, groq_help, groq_item_query = _groq_classification(message)
+    # 3a. Groq classification.
+    # Only the latest message is sent to the classifier.
+    # No database records or earlier conversation text are sent.
+    groq_intents, groq_help, groq_item_query = _groq_classification(
+        message
+    )
+
     if groq_help and not intents and not items:
-        return EngineResult(CAPABILITIES_TEXT, "help", ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            CAPABILITIES_TEXT,
+            "help",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
     intents = _merge(intents, groq_intents)
+
     if not items and groq_item_query:
         items = _resolve_item_query(db, groq_item_query)
 
-    # 3c. Analytical questions are answered from the item's stored values, not as
-    # inventory details or stock-risk output.
-    analytic = [i for i in intents if i in ANALYTIC_INTENTS]
-    if analytic:
-        return _answer_analytic(db, conversation, u, items, analytic)
+    # 3b. Analytical questions use stored database values.
+    if any(i in ANALYTIC_INTENTS for i in intents):
+        analytic = [
+            i for i in intents
+            if i in ANALYTIC_INTENTS
+        ]
 
-    # 3b. Follow-ups such as "What if demand increases by 20%?" apply to the current item.
-    if not items and not ambiguous and intents and any(i in ("forecast", "planning", "scenario") for i in intents):
-        current = db_item_by_id(db, conversation.context_item_id)
+        return _answer_analytic(
+            db,
+            conversation,
+            u,
+            items,
+            analytic,
+        )
+
+    # 3c. Forecast, planning and scenario follow-ups
+    # can use the current conversation item.
+    if (
+        not items
+        and not ambiguous
+        and intents
+        and any(
+            i in ("forecast", "planning", "scenario")
+            for i in intents
+        )
+    ):
+        current = db_item_by_id(
+            db,
+            conversation.context_item_id,
+        )
+
         if current is not None:
             items = [current]
 
     # 4. Infer intent for bare item mentions or "why" follow-ups.
     if not intents and items:
         intents = ["inventory"]
+
     if u.explain and not intents:
         intents = ["risk"]
 
     if not intents:
-        return EngineResult(UNKNOWN_REPLY, "clarification", ["Inventra assistant"], conversation.context_item_id)
+        return EngineResult(
+            UNKNOWN_REPLY,
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
 
-    # 6. Required-detail checks (per-intent item checks happen below).
+    # 5. Required-detail checks.
     if "scenario" in intents and u.percent_change is None:
         return EngineResult(
-            "What percentage change should I model? For example, \"What if demand increases by 20%?\"",
-            "clarification", ["Inventra assistant"], conversation.context_item_id,
+            "What percentage change should I model? "
+            "For example, \"What if demand increases by 20%?\"",
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
         )
 
     sections: list[str] = []
     sources: list[str] = []
     used: list[str] = []
+    failed_intents: list[str] = []
     needs_item_notes: list[str] = []
+
+    # None means the previous conversation list must be preserved.
     listed_ids: list[int] | None = None
 
-    for intent in ("risk", "forecast", "planning", "inventory", "valuation", "purchase_orders", "scenario"):
+    for intent in (
+        "risk",
+        "forecast",
+        "planning",
+        "inventory",
+        "valuation",
+        "purchase_orders",
+        "scenario",
+    ):
         if intent not in intents:
             continue
+
+
         try:
             if intent == "risk":
                 if items:
-                    text, src = A.stock_risk_answer(db, items, explain=u.explain)
-                    listed_ids = [i.id for i in items]
+                    text, src = A.stock_risk_answer(
+                        db,
+                        items,
+                        explain=u.explain,
+                    )
+
+                    # Preserve the previous ranked list for single-item follow-ups.
+                    if len(items) > 1:
+                        listed_ids = [i.id for i in items]
                 else:
                     text, src, shown = A.risk_ranking_answer(db)
                     listed_ids = shown
+
             elif intent == "forecast":
                 if not items:
-                    needs_item_notes.append(_clarify_item(db, "Which item would you like a forecast for?"))
+                    needs_item_notes.append(
+                        _clarify_item(
+                            db,
+                            "Which item would you like a forecast for?",
+                        )
+                    )
                     continue
-                parts = [A.forecast_answer(db, i) for i in items[:MAX_ITEMS_PER_MESSAGE]]
+
+                parts = [
+                    A.forecast_answer(db, i)
+                    for i in items[:MAX_ITEMS_PER_MESSAGE]
+                ]
                 text = "\n\n".join(t for t, _ in parts)
-                src = ["Consumption database", "Three-period moving-average forecast"]
+                src = [
+                    "Consumption database",
+                    "Three-period moving-average forecast",
+                ]
+
             elif intent == "planning":
                 if not items:
-                    needs_item_notes.append(_clarify_item(db, "Which item would you like planning demand for?"))
+                    needs_item_notes.append(
+                        _clarify_item(
+                            db,
+                            "Which item would you like planning demand for?",
+                        )
+                    )
                     continue
-                parts = [A.planning_answer(db, i) for i in items[:MAX_ITEMS_PER_MESSAGE]]
+
+                parts = [
+                    A.planning_answer(db, i)
+                    for i in items[:MAX_ITEMS_PER_MESSAGE]
+                ]
                 text = "\n\n".join(t for t, _ in parts)
-                src = ["Forecasting engine", "Forecast override database"]
+                src = [
+                    "Forecasting engine",
+                    "Forecast override database",
+                ]
+
             elif intent == "inventory":
                 if items:
-                    text = "\n\n".join(A.inventory_detail_answer(i)[0] for i in items[:MAX_ITEMS_PER_MESSAGE])
+                    text = "\n\n".join(
+                        A.inventory_detail_answer(i)[0]
+                        for i in items[:MAX_ITEMS_PER_MESSAGE]
+                    )
                     src = ["Inventory database"]
                 else:
                     text, src, shown = A.inventory_summary_answer(db)
                     listed_ids = shown
+
             elif intent == "valuation":
-                text, src = A.valuation_answer(db, items[0] if len(items) == 1 else None)
+                text, src = A.valuation_answer(
+                    db,
+                    items[0] if len(items) == 1 else None,
+                )
+
             elif intent == "purchase_orders":
-                open_only = any(w in u.text.lower() for w in ("outstanding", "open", "pending", "incoming"))
-                text, src = A.purchase_orders_answer(db, items[0] if len(items) == 1 else None, open_only)
+                open_only = any(
+                    w in u.text.lower()
+                    for w in (
+                        "outstanding",
+                        "open",
+                        "pending",
+                        "incoming",
+                    )
+                )
+                text, src = A.purchase_orders_answer(
+                    db,
+                    items[0] if len(items) == 1 else None,
+                    open_only,
+                )
+
             elif intent == "scenario":
                 if not items:
-                    needs_item_notes.append(_clarify_item(db, "Which item should I model the demand change for?"))
+                    needs_item_notes.append(
+                        _clarify_item(
+                            db,
+                            "Which item should I model the demand change for?",
+                        )
+                    )
                     continue
-                text, src = A.scenario_answer(db, items[0], u.percent_change)
+
+                text, src = A.scenario_answer(
+                    db,
+                    items[0],
+                    u.percent_change,
+                )
+
             else:
                 continue
+
         except SQLAlchemyError:
             raise
+
         except Exception:
-            logger.exception("Answer generation failed for intent %s", intent)
-            text, src = ("I ran into a problem retrieving the information for this request. Please try again.", ["Inventra assistant"])
+            logger.exception(
+                "Answer generation failed for intent %s",
+                intent,
+            )
+            failed_intents.append(intent)
+
+            text, src = (
+                "I ran into a problem retrieving the information "
+                "for this request. Please try again.",
+                ["Inventra assistant"],
+            )
+
+        else:
+            used.append(intent)
 
         sections.append(text)
-        sources.extend(s for s in src if s not in sources)
-        used.append(intent)
+
+        sources.extend(
+            s for s in src
+            if s not in sources
+        )
 
     sections.extend(needs_item_notes)
-    if not sections:
-        return EngineResult(UNKNOWN_REPLY, "clarification", ["Inventra assistant"], conversation.context_item_id)
 
-    new_context = items[0].id if items else conversation.context_item_id
+
+    if not sections:
+        return EngineResult(
+            UNKNOWN_REPLY,
+            "clarification",
+            ["Inventra assistant"],
+            conversation.context_item_id,
+        )
+
+    new_context = (
+        items[0].id
+        if items
+        else conversation.context_item_id
+    )
+
+    # Preserve multi-item context when one item is discussed.
+    # Replace it only when a new multi-item result is generated.
     if listed_ids is None and len(items) > 1:
         listed_ids = [i.id for i in items]
+
     return EngineResult(
         answer="\n\n".join(sections),
-        intent="+".join(used) if used else "clarification",
+        intent=(
+            "+".join(
+                used + (["error"] if failed_intents else [])
+            )
+            if used or failed_intents
+            else "clarification"
+        ),
         sources=sources or ["Inventra assistant"],
         context_item_id=new_context,
         context_item_ids=listed_ids,
     )
 
 
-ANALYTIC_PRIORITY = ["data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"]
+ANALYTIC_PRIORITY = [
+    "data_quality",
+    "general_analysis",
+    "config_explain",
+    "validation_rules",
+    "recommendation",
+]
 
 
-def _answer_analytic(db: Session, conversation: AssistantConversation, u: Understanding,
-                     items: list[InventoryItem], analytic: list[str]) -> EngineResult:
-    """Answer an analytical question from the stored record. Read-only."""
-    chosen = next(name for name in ANALYTIC_PRIORITY if name in analytic)
-    context = items[0].id if items else conversation.context_item_id
+
+def _answer_analytic(
+    db: Session,
+    conversation: AssistantConversation,
+    u: Understanding,
+    items: list[InventoryItem],
+    analytic: list[str],
+) -> EngineResult:
+    """Answer an analytical question from stored database records. Read-only."""
+
+    chosen = next(
+        name for name in ANALYTIC_PRIORITY
+        if name in analytic
+    )
+
+    context = (
+        items[0].id
+        if items
+        else conversation.context_item_id
+    )
+
     try:
         if chosen == "config_explain":
             if not items:
                 return EngineResult(
-                    _clarify_item(db, "Which item's configuration would you like me to explain?"),
-                    "clarification", ["Inventra assistant"], conversation.context_item_id,
+                    _clarify_item(
+                        db,
+                        "Which item's configuration would you like me to explain?",
+                    ),
+                    "clarification",
+                    ["Inventra assistant"],
+                    conversation.context_item_id,
                 )
-            text, sources = A.config_answer(db, items[0], u.config_field)
+
+            text, sources = A.config_answer(
+                db,
+                items[0],
+                u.config_field,
+            )
+
         elif chosen in ("data_quality", "general_analysis"):
             if not items:
                 return EngineResult(
-                    _clarify_item(db, "Which item should I review? Name it or give its item code."),
-                    "clarification", ["Inventra assistant"], conversation.context_item_id,
+                    _clarify_item(
+                        db,
+                        "Which item should I review? Name it or give its item code.",
+                    ),
+                    "clarification",
+                    ["Inventra assistant"],
+                    conversation.context_item_id,
                 )
-            parts = [A.data_quality_answer(db, i) for i in items[:MAX_ITEMS_PER_MESSAGE]]
-            text = "\n\n".join(t for t, _ in parts)
+
+            parts = [
+                A.data_quality_answer(db, item)
+                for item in items[:MAX_ITEMS_PER_MESSAGE]
+            ]
+
+            text = "\n\n".join(
+                answer for answer, _ in parts
+            )
+
             sources = []
-            for _, src in parts:
-                sources.extend(s for s in src if s not in sources)
+
+            for _, item_sources in parts:
+                sources.extend(
+                    source
+                    for source in item_sources
+                    if source not in sources
+                )
+
         elif chosen == "recommendation" and items:
-            text, sources = A.data_quality_answer(db, items[0])
+            text, sources = A.data_quality_answer(
+                db,
+                items[0],
+            )
+
         else:
-            text, sources = A.validation_rules_answer(db, items[0] if items else None)
+            text, sources = A.validation_rules_answer(
+                db,
+                items[0] if items else None,
+            )
+
     except SQLAlchemyError:
         raise
+
     except Exception:
-        logger.exception("Analytical answer failed for %s", chosen)
+        logger.exception(
+            "Analytical answer failed for %s",
+            chosen,
+        )
+
         return EngineResult(
             "I ran into a problem reviewing that record. Please try again.",
-            "error", ["Inventra assistant"], conversation.context_item_id,
+            "error",
+            ["Inventra assistant"],
+            conversation.context_item_id,
         )
 
     return EngineResult(
@@ -436,5 +751,15 @@ def _answer_analytic(db: Session, conversation: AssistantConversation, u: Unders
         intent=chosen,
         sources=sources,
         context_item_id=context,
-        context_item_ids=[i.id for i in items[:MAX_ITEMS_PER_MESSAGE]] or None,
+
+        # Preserve the previous ordinal list after a single-item
+        # analytical follow-up. Replace it only for multiple items.
+        context_item_ids=(
+            [
+                item.id
+                for item in items[:MAX_ITEMS_PER_MESSAGE]
+            ]
+            if len(items) > 1
+            else None
+        ),
     )

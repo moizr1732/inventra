@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.assistant.data_quality import is_placeholder
@@ -14,7 +14,7 @@ from app.forecasting.demand_forecast import generate_three_month_forecast
 from app.forecasting.planning_demand import get_planning_demand
 from app.inventory.policy import RISK_RANK, calculate_reorder_point, classify_risk, calculate_days_of_cover, calculate_suggested_order, quantize_qty
 from app.inventory.stock_risk import get_item_stock_risk
-from app.models import InventoryItem, PurchaseOrder
+from app.models import InventoryItem, InventoryTransaction, PurchaseOrder
 
 RISK_LABELS = {
     "critical": "Critical",
@@ -466,3 +466,400 @@ def validation_rules_answer(db: Session, item: InventoryItem | None):
         sources.append("Inventory database")
     lines += ["", "No records were changed."]
     return "\n".join(lines), sources
+
+
+def inventory_transactions_answer(db: Session, message: str):
+    """Backward-compatible read-only transaction analytics."""
+    answer, sources, _ = inventory_transactions_answer_with_context(
+        db,
+        message,
+        {},
+    )
+    return answer, sources
+
+
+def inventory_transactions_answer_with_context(
+    db: Session,
+    message: str,
+    previous_filters: dict | None = None,
+):
+    """Read-only transaction analytics with filter-only conversation context."""
+    import re
+    from datetime import date
+
+    message_lower = message.lower()
+    filters = dict(previous_filters or {})
+
+    # Detect purchase-order references before item codes.
+    po_match = re.search(
+        r"\bPO[-_][A-Z0-9-]+\b",
+        message,
+        re.IGNORECASE,
+    )
+    new_po = po_match.group(0).upper() if po_match else None
+
+    new_item_code = None
+    if not new_po:
+        code_match = re.search(
+            r"\b[A-Z]{2,}-\d+\b",
+            message,
+            re.IGNORECASE,
+        )
+        if code_match:
+            candidate = code_match.group(0).upper()
+            if not candidate.startswith("PO-"):
+                new_item_code = candidate
+
+    # Explicit new PO or item code replaces the conflicting saved filter.
+    if new_po:
+        filters["po_number"] = new_po
+        filters.pop("item_code", None)
+    elif new_item_code:
+        filters["item_code"] = new_item_code
+        filters.pop("po_number", None)
+
+    # Resolve descriptions from transaction history, not current inventory.
+    # A newly mentioned description replaces the previous item/PO scope.
+    if not new_po and not new_item_code:
+        known_items = db.execute(
+            select(
+                InventoryTransaction.item_code,
+                InventoryTransaction.description,
+            ).distinct()
+        ).all()
+
+        matches = [
+            (code, description)
+            for code, description in known_items
+            if description and description.lower() in message_lower
+        ]
+        matched_codes = list(dict.fromkeys(code for code, _ in matches))
+
+        if len(matched_codes) == 1:
+            filters["item_code"] = matched_codes[0]
+            filters.pop("po_number", None)
+        elif len(matched_codes) > 1:
+            return (
+                "Your question matches multiple transaction items: "
+                + ", ".join(matched_codes)
+                + ". Please specify one item code.",
+                ["Inventory transaction database"],
+                previous_filters or {},
+            )
+
+    # Explicit dates replace the saved date range.
+    dates = re.findall(
+        r"\b\d{4}-\d{2}-\d{2}\b",
+        message,
+    )
+
+    if dates:
+        try:
+            parsed_dates = [
+                date.fromisoformat(value)
+                for value in dates[:2]
+            ]
+        except ValueError:
+            return (
+                "I couldn't understand the date. Please use YYYY-MM-DD.",
+                ["Inventory transaction database"],
+                previous_filters or {},
+            )
+
+        if len(parsed_dates) == 1:
+            filters["start_date"] = parsed_dates[0].isoformat()
+            filters["end_date"] = parsed_dates[0].isoformat()
+        else:
+            start_date, end_date = parsed_dates
+
+            if start_date > end_date:
+                return (
+                    "The start date must be on or before the end date.",
+                    ["Inventory transaction database"],
+                    previous_filters or {},
+                )
+
+            filters["start_date"] = start_date.isoformat()
+            filters["end_date"] = end_date.isoformat()
+
+    # Match transaction types using their meaningful words.
+    # This allows "adjustments" to match "Inventory Adjustment".
+        # Match transaction types using their meaningful words.
+    # This allows "adjustments" to match "Inventory Adjustment".
+    known_types = db.scalars(
+        select(InventoryTransaction.transaction_type).distinct()
+    ).all()
+
+    normalized_message = re.sub(r"[^a-z0-9]+", " ", message_lower)
+    message_words = set(normalized_message.split())
+
+    matched_types = []
+
+    for transaction_type in known_types:
+        if not transaction_type:
+            continue
+
+        type_words = set(
+            re.sub(
+                r"[^a-z0-9]+",
+                " ",
+                transaction_type.lower(),
+            ).split()
+        )
+
+        meaningful_words = type_words - {"inventory", "transaction"}
+
+        if meaningful_words and all(
+            word in message_words or f"{word}s" in message_words
+            for word in meaningful_words
+        ):
+            matched_types.append(transaction_type)
+
+    if len(matched_types) == 1:
+        filters["transaction_type"] = matched_types[0]
+    elif len(matched_types) > 1:
+        return (
+            "Your question mentions multiple transaction types. "
+            "Please specify one transaction type at a time.",
+            ["Inventory transaction database"],
+            previous_filters or {},
+        )
+
+    # Build a fresh query from the merged filter criteria.
+    item_code = filters.get("item_code")
+    po_number = filters.get("po_number")
+
+    query = select(InventoryTransaction)
+
+    if item_code:
+        query = query.where(
+            InventoryTransaction.item_code == item_code
+        )
+
+    if po_number:
+        query = query.where(
+            func.upper(InventoryTransaction.po_number) == po_number.upper()
+        )
+
+    if filters.get("start_date"):
+        query = query.where(
+            InventoryTransaction.transaction_date
+            >= date.fromisoformat(filters["start_date"])
+        )
+
+    if filters.get("end_date"):
+        query = query.where(
+            InventoryTransaction.transaction_date
+            <= date.fromisoformat(filters["end_date"])
+        )
+
+    if filters.get("transaction_type"):
+        query = query.where(
+            func.lower(InventoryTransaction.transaction_type)
+            == filters["transaction_type"].lower()
+        )
+
+    # All aggregate queries use the same filters as the detail query.
+    filtered_ids = query.with_only_columns(
+        InventoryTransaction.id
+    ).order_by(None).subquery()
+
+    count, total_valuation = db.execute(
+        select(
+            func.count(InventoryTransaction.id),
+            func.coalesce(
+                func.sum(InventoryTransaction.valuation),
+                0,
+            ),
+        ).where(
+            InventoryTransaction.id.in_(select(filtered_ids.c.id))
+        )
+    ).one()
+
+    if count == 0:
+        subject = ""
+
+        if item_code:
+            subject += f" for {item_code}"
+
+        if po_number:
+            subject += f" for purchase order {po_number}"
+
+        return (
+            f"No transaction records were found{subject}. "
+            "No inventory records were changed.",
+            ["Inventory transaction database"],
+            filters,
+        )
+
+    by_uom = (
+        "by unit" in message_lower
+        or "by uom" in message_lower
+        or "unit of measure" in message_lower
+    )
+
+    by_item = (
+        "by item" in message_lower
+        or "per item" in message_lower
+        or "item-wise" in message_lower
+    )
+
+    heading = "Inventory transaction analysis"
+
+    if item_code:
+        description = db.scalar(
+            select(InventoryTransaction.description)
+            .where(InventoryTransaction.item_code == item_code)
+            .limit(1)
+        )
+        heading += f" for {item_code}"
+
+        if description:
+            heading += f" ({description})"
+
+    if po_number:
+        heading += f" for purchase order {po_number}"
+
+    lines = [
+        heading + ":",
+        f"- Transaction records: {count}",
+        f"- Total recorded valuation: {money(total_valuation)}",
+    ]
+
+    # Never combine quantities expressed in different units.
+    if by_item:
+        item_rows = db.execute(
+            select(
+                InventoryTransaction.item_code,
+                InventoryTransaction.description,
+                InventoryTransaction.uom,
+                func.count(InventoryTransaction.id),
+                func.coalesce(
+                    func.sum(
+                        InventoryTransaction.transaction_quantity
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(InventoryTransaction.valuation),
+                    0,
+                ),
+            )
+            .where(
+                InventoryTransaction.id.in_(select(filtered_ids.c.id))
+            )
+            .group_by(
+                InventoryTransaction.item_code,
+                InventoryTransaction.description,
+                InventoryTransaction.uom,
+            )
+            .order_by(InventoryTransaction.item_code)
+        ).all()
+
+        lines.extend(["", "Summary by item:"])
+
+        for (
+            code,
+            description,
+            uom,
+            item_count,
+            quantity,
+            valuation,
+        ) in item_rows:
+            label = (
+                f"{code} ({description})"
+                if description
+                else code
+            )
+
+            lines.append(
+                f"- {label}: {item_count} records | "
+                f"Signed quantity: {fmt(quantity, 3, uom)} | "
+                f"Valuation: {money(valuation)}"
+            )
+
+    else:
+        uom_rows = db.execute(
+            select(
+                InventoryTransaction.uom,
+                func.sum(
+                    InventoryTransaction.transaction_quantity
+                ),
+            )
+            .where(
+                InventoryTransaction.id.in_(select(filtered_ids.c.id))
+            )
+            .group_by(InventoryTransaction.uom)
+            .order_by(InventoryTransaction.uom)
+        ).all()
+
+        if len(uom_rows) == 1:
+            lines.append(
+                f"- Signed transaction quantity: "
+                f"{fmt(uom_rows[0][1], 3)}"
+            )
+
+        lines.extend(["", "Signed transaction quantity by unit:"])
+
+        for uom, quantity in uom_rows:
+            lines.append(
+                f"- {uom}: {fmt(quantity, 3)}"
+            )
+
+    # Show individual records for history/list requests.
+    show_records = (
+        any(
+            word in message_lower
+            for word in (
+                "show",
+                "list",
+                "history",
+                "details",
+                "records",
+            )
+        )
+        and not by_item
+        and not by_uom
+    )
+
+    if show_records:
+        records = db.scalars(
+            query.order_by(
+                InventoryTransaction.transaction_date.desc(),
+                InventoryTransaction.id.desc(),
+            ).limit(10)
+        ).all()
+
+        lines.extend(["", "Recent transaction records:"])
+
+        for record in records:
+            po = (
+                f" | PO: {record.po_number}"
+                if record.po_number
+                else ""
+            )
+
+            lines.append(
+                f"- {record.transaction_date}: "
+                f"{record.transaction_type} | "
+                f"{record.item_code} | "
+                f"{fmt(record.transaction_quantity, 3, record.uom)} | "
+                f"Valuation: {money(record.valuation)}{po}"
+            )
+
+        if count > len(records):
+            lines.append(
+                f"- Showing {len(records)} of {count} records."
+            )
+
+    lines.extend([
+        "",
+        "Quantities retain their original signs from the source records.",
+        "These transaction figures do not change current inventory balances.",
+    ])
+
+    return (
+        "\n".join(lines),
+        ["Inventory transaction database"],
+        filters,
+    )

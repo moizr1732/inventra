@@ -1,8 +1,12 @@
 import pytest
 from datetime import date
-
+from app.assistant import engine as engine_module
 from tests.helpers import count_rows, get_item_row, make_item, seed_continuous
+from datetime import date
+from decimal import Decimal
 
+from app.database.session import SessionLocal
+from app.models import InventoryTransaction
 
 def chat(client, message, conversation_id=None):
     payload = {"message": message}
@@ -21,7 +25,116 @@ def cotton(client):
     return item
 
 
+
+def seed_transaction(
+    item_code,
+    description,
+    quantity,
+    valuation,
+    row_number,
+):
+    db = SessionLocal()
+    try:
+        db.add(
+            InventoryTransaction(
+                source_file="assistant_test.xlsx",
+                source_sheet="Transactions",
+                source_row_number=row_number,
+                transaction_type="Inventory Adjustment",
+                item_code=item_code,
+                description=description,
+                transaction_date=date(2025, 11, row_number),
+                transaction_quantity=Decimal(str(quantity)),
+                uom="KG",
+                valuation=Decimal(str(valuation)),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+
+def test_transaction_history_by_item_code(client):
+    seed_transaction("ITM-001", "Chemical Item A", -25, -16000, 5)
+    seed_transaction("ITM-001", "Chemical Item A", -15, -9300, 6)
+
+    result = chat(client, "Show transaction history for ITM-001")
+
+    assert result["intent"] == "transactions"
+    assert "Transaction records: 2" in result["answer"]
+    assert "Signed transaction quantity: -40" in result["answer"]
+    assert "Total recorded valuation: -25,300.00" in result["answer"]
+    assert "Chemical Item A" in result["answer"]
+
+
+
+
+
+def test_transaction_history_by_purchase_order(client):
+    seed_transaction("ITM-001", "Chemical Item A", -25, -16000, 5)
+    seed_transaction("ITM-001", "Chemical Item A", -15, -9300, 6)
+    seed_transaction("ITM-002", "Chemical Item B", 20, 2000, 7)
+
+    db = SessionLocal()
+    try:
+        from app.models import InventoryTransaction
+
+        record = (
+            db.query(InventoryTransaction)
+            .filter_by(source_row_number=5)
+            .one()
+        )
+        record.po_number = "PO-1001"
+
+        record = (
+            db.query(InventoryTransaction)
+            .filter_by(source_row_number=6)
+            .one()
+        )
+        record.po_number = "PO-1001"
+
+        record = (
+            db.query(InventoryTransaction)
+            .filter_by(source_row_number=7)
+            .one()
+        )
+        record.po_number = "PO-2001"
+
+        db.commit()
+    finally:
+        db.close()
+    result = chat(client, "Show transaction history for purchase order PO-1001")
+
+    assert result["intent"] == "transactions"
+    assert "Transaction records: 2" in result["answer"]
+    assert "PO-1001" in result["answer"]
+    assert "ITM-001" in result["answer"]
+    assert "ITM-002" not in result["answer"]
+
+
+def test_transaction_history_does_not_change_inventory_or_consumption(client):
+    item = make_item(client, code="FAB-001", name="Cotton Fabric", on_hand=500)
+
+    seed_transaction("FAB-001", "Cotton Fabric", -25, -16000, 5)
+
+    inventory_before = get_item_row(item["id"])
+    consumption_before = count_rows("inventory_consumption")
+    transactions_before = count_rows("inventory_transactions")
+
+    result = chat(client, "Show transaction history for FAB-001")
+
+    inventory_after = get_item_row(item["id"])
+
+    assert result["intent"] == "transactions"
+    assert "Transaction records: 1" in result["answer"]
+    assert inventory_after[0] == inventory_before[0]
+    assert inventory_after[1] == inventory_before[1]
+    assert count_rows("inventory_consumption") == consumption_before
+    assert count_rows("inventory_transactions") == transactions_before
+
 # ---- social ----------------------------------------------------------------
+
 
 def test_greeting_gets_a_greeting_not_an_item_error(client):
     body = chat(client, "Hi")
@@ -55,6 +168,26 @@ def test_risk_question_by_name_returns_live_figures(client, cotton):
     assert "FAB-001" in body["answer"]
     assert "Available stock: 100" in body["answer"]
     assert "Inventory database" in body["sources"]
+
+
+def test_failed_answer_reports_error(client, cotton, monkeypatch):
+    async def no_extra_intent(message, conversation_context=""):
+        return {"intent": "clarification", "item_query": ""}
+
+    def fail_risk_ranking_answer(*args, **kwargs):
+        raise RuntimeError("simulated answer failure")
+
+    monkeypatch.setattr(engine_module, "detect_intent", no_extra_intent)
+    monkeypatch.setattr(
+        engine_module.A,
+        "risk_ranking_answer",
+        fail_risk_ranking_answer,
+    )
+
+    body = chat(client, "Which items are at highest stockout risk?")
+
+    assert body["intent"] == "error"
+    assert "problem retrieving the information" in body["answer"].lower()
 
 
 def test_item_code_question(client, cotton):
@@ -183,11 +316,11 @@ def test_outstanding_orders_are_filtered_to_the_named_item(client, cotton):
     other = make_item(client, code="LIN-001", name="Linen Fabric")
     fab = client.post("/purchase-orders", json={
         "po_number": "PO-FAB", "inventory_item_id": cotton["id"], "supplier_name": "Acme",
-        "ordered_quantity": "50", "order_date": "2026-01-01",
+        "ordered_quantity": "50", "order_date": "2026-01-01","unit_cost": "1.5",
     }).json()
     client.post("/purchase-orders", json={
         "po_number": "PO-LIN", "inventory_item_id": other["id"], "supplier_name": "Beta",
-        "ordered_quantity": "20", "order_date": "2026-01-01",
+        "ordered_quantity": "20", "order_date": "2026-01-01","unit_cost": "1.5",
     })
     body = chat(client, "Show outstanding purchase orders for FAB-001")
     assert body["intent"] == "purchase_orders"
@@ -198,7 +331,7 @@ def test_outstanding_orders_are_filtered_to_the_named_item(client, cotton):
 def test_all_purchase_orders_when_no_item_named(client, cotton):
     client.post("/purchase-orders", json={
         "po_number": "PO-ALL", "inventory_item_id": cotton["id"], "supplier_name": "Acme",
-        "ordered_quantity": "5", "order_date": "2026-01-01",
+        "ordered_quantity": "5", "order_date": "2026-01-01","unit_cost": "1.5",
     })
     body = chat(client, "Show me all purchase orders")
     assert "PO-ALL" in body["answer"]
@@ -256,3 +389,96 @@ def test_what_if_follow_up_applies_to_the_current_item(client, cotton):
 def test_what_if_without_any_context_still_asks_which_item(client, cotton):
     body = chat(client, "What if demand increases by 20%?")
     assert body["intent"] == "clarification"
+
+
+
+def test_transaction_followup_filters_are_retained_replaced_and_persisted(client):
+    from app.models import AssistantConversation
+
+    # Create three historical transactions.
+    seed_transaction("ITM-001", "Chemical Item A", -25, -16000, 5)
+    seed_transaction("ITM-001", "Chemical Item A", -15, -9300, 6)
+    seed_transaction("ITM-002", "Chemical Item B", 20, 2000, 7)
+
+    # Assign purchase orders and make one record a different transaction type.
+    db = SessionLocal()
+    try:
+        first = db.query(InventoryTransaction).filter_by(
+            source_row_number=5
+        ).one()
+        first.po_number = "PO-1001"
+
+        second = db.query(InventoryTransaction).filter_by(
+            source_row_number=6
+        ).one()
+        second.po_number = "PO-1001"
+        second.transaction_type = "Goods Receipt"
+
+        third = db.query(InventoryTransaction).filter_by(
+            source_row_number=7
+        ).one()
+        third.po_number = "PO-2001"
+
+        db.commit()
+    finally:
+        db.close()
+
+    # First turn: establish the purchase-order filter.
+    first_response = chat(
+        client,
+        "Show transaction history for purchase order PO-1001",
+    )
+    conversation_id = first_response["conversation_id"]
+
+    assert first_response["intent"] == "transactions"
+    assert "Transaction records: 2" in first_response["answer"]
+
+    # Second turn: retain PO-1001 and add the adjustment filter.
+    second_response = chat(
+        client,
+        "Show only adjustments",
+        conversation_id,
+    )
+
+    assert second_response["intent"] == "transactions"
+    assert "Transaction records: 1" in second_response["answer"]
+    assert "PO-1001" in second_response["answer"]
+    assert "Goods Receipt" not in second_response["answer"]
+
+    db = SessionLocal()
+    try:
+        conversation = db.get(AssistantConversation, conversation_id)
+        saved_filters = conversation.context_transaction_filters
+
+        assert saved_filters["po_number"] == "PO-1001"
+        assert saved_filters["transaction_type"] == "Inventory Adjustment"
+        assert "quantity" not in saved_filters
+        assert "valuation" not in saved_filters
+    finally:
+        db.close()
+
+    # Third turn: a new item code replaces the old PO filter.
+    third_response = chat(
+        client,
+        "Show transaction history for ITM-002",
+        conversation_id,
+    )
+
+    assert third_response["intent"] == "transactions"
+    assert "Transaction records: 1" in third_response["answer"]
+    assert "ITM-002" in third_response["answer"]
+    assert "PO-2001" in third_response["answer"]
+    assert "PO-1001" not in third_response["answer"]
+
+    db = SessionLocal()
+    try:
+        conversation = db.get(AssistantConversation, conversation_id)
+        saved_filters = conversation.context_transaction_filters
+
+        assert saved_filters["item_code"] == "ITM-002"
+        assert "po_number" not in saved_filters
+        assert saved_filters["transaction_type"] == "Inventory Adjustment"
+        assert "quantity" not in saved_filters
+        assert "valuation" not in saved_filters
+    finally:
+        db.close()

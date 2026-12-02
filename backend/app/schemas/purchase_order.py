@@ -25,8 +25,7 @@ class PurchaseOrderCreate(BaseModel):
     ordered_quantity: Decimal = Field(gt=0)
     received_quantity: Decimal = Field(default=Decimal("0"), ge=0)
 
-    unit_cost: Decimal = Field(default=Decimal("0"), ge=0)
-
+    unit_cost: Decimal = Field(ge=0)
     order_date: date
     expected_delivery_date: date | None = None
 

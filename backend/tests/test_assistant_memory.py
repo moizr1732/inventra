@@ -94,3 +94,78 @@ def test_deleting_an_item_clears_conversation_context(client):
             text("SELECT context_item_id FROM assistant_conversations WHERE id = :id"), {"id": cid}
         ).scalar()
     assert value is None
+
+
+
+
+
+def test_risk_ranking_order_survives_followups_and_persistence(client):
+    # Steel Bolts should rank first: high daily demand and low stock.
+    steel = make_item(
+        client,
+        code="BLT-002",
+        name="Steel Bolts",
+        on_hand=100,
+        unit="pcs",
+    )
+    seed_analytics_window(steel["id"], 10)
+
+    # Cotton Fabric should rank second: much higher stock relative to demand.
+    cotton = make_item(
+        client,
+        code="FAB-001",
+        name="Cotton Fabric",
+        on_hand=1000,
+        unit="m",
+    )
+    seed_analytics_window(cotton["id"], 1)
+
+    # Request the actual risk ranking.
+    ranking = chat(client, "Which products are at risk of running out?")
+    cid = ranking["conversation_id"]
+
+    assert "BLT-002" in ranking["answer"]
+    assert "FAB-001" in ranking["answer"]
+    assert ranking["answer"].index("BLT-002") < ranking["answer"].index("FAB-001")
+
+    # Verify the ordered IDs were saved to the conversation.
+    db = SessionLocal()
+    try:
+        conversation = db.get(AssistantConversation, cid)
+        original_order = [
+            int(value)
+            for value in conversation.context_item_ids.split(",")
+        ]
+        assert original_order == [steel["id"], cotton["id"]]
+    finally:
+        db.close()
+
+    # Resolve the second item from the original ranking.
+    second = chat(client, "What about the second item?", cid)
+    assert "FAB-001" in second["answer"]
+
+    # A named risk follow-up must preserve the original ranking.
+    risk = chat(client, "Is Cotton Fabric at risk?", cid)
+    assert "FAB-001" in risk["answer"]
+
+    db = SessionLocal()
+    try:
+        conversation = db.get(AssistantConversation, cid)
+        preserved_order = [
+            int(value)
+            for value in conversation.context_item_ids.split(",")
+        ]
+        assert preserved_order == [steel["id"], cotton["id"]]
+    finally:
+        db.close()
+
+    # Compare the named second item with the original first item.
+    comparison = chat(
+        client,
+        "Compare Cotton Fabric with the first item",
+        cid,
+    )
+
+    assert comparison["answer"].startswith("Comparison of")
+    assert "FAB-001" in comparison["answer"]
+    assert "BLT-002" in comparison["answer"]

@@ -9,6 +9,7 @@ from app.models import (
     InventoryItem,
     InventoryConsumption,
     ForecastOverride,
+    InventoryTransaction,
     PurchaseOrder,
 )
 

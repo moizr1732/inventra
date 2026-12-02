@@ -1,5 +1,5 @@
 from datetime import date
-
+from decimal import Decimal
 from tests.helpers import get_item_row, make_item
 
 
@@ -15,6 +15,33 @@ def _po(client, item_id, number="PO-1", ordered="100", **extra):
     payload.update(extra)
     return client.post("/purchase-orders", json=payload)
 
+
+def test_purchase_order_requires_explicit_unit_cost(client):
+    item = make_item(client)
+
+    response = client.post("/purchase-orders", json={
+        "po_number": "PO-NO-COST",
+        "inventory_item_id": item["id"],
+        "supplier_name": "Acme Textiles",
+        "ordered_quantity": "100",
+        "order_date": date.today().isoformat(),
+    })
+
+    assert response.status_code == 422
+
+
+def test_purchase_order_accepts_explicit_zero_unit_cost(client):
+    item = make_item(client)
+
+    response = _po(
+        client,
+        item["id"],
+        number="PO-ZERO-COST",
+        unit_cost="0",
+    )
+
+    assert response.status_code == 201, response.text
+    assert Decimal(response.json()["unit_cost"]) == Decimal("0.00")
 
 def _advance(client, po_id, *statuses):
     for status in statuses:

@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    JSON,
     String,
     Text,
     func,
@@ -43,6 +44,15 @@ class AssistantConversation(Base):
     # Comma-separated IDs of the items listed in the last answer, in order, so that
     # follow-ups such as "the second one" can refer to them. IDs only; never facts.
     context_item_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+    # Transaction filters for follow-ups. Stores filter criteria only,
+    # never historical quantities, valuations, or answer results.
+    context_transaction_filters: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
 
     # Watermark: the last user message folded into `summary`.
     summarized_through_id: Mapped[int | None] = mapped_column(

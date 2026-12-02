@@ -85,6 +85,49 @@ export interface PurchaseOrder {
   notes: string | null;
 }
 
+export interface InventoryTransaction {
+  id: number;
+  transaction_type: string | null;
+  sale_order: string | null;
+  po_number: string | null;
+  item_code: string | null;
+  description: string | null;
+  job: string | null;
+  lot_number: string | null;
+  locator: string | null;
+  to_locator: string | null;
+  transaction_date: string | null;
+  transaction_quantity: Quantity | null;
+  uom: string | null;
+  org_from: string | null;
+  sub_inventory_from: string | null;
+  org_to: string | null;
+  sub_inventory: string | null;
+  request_no: string | null;
+  rate: Quantity | null;
+  valuation: Quantity | null;
+  requested_by: string | null;
+  created_by: string | null;
+  issued_by: string | null;
+  created_on: string | null;
+  department: string | null;
+  gate_pass: string | null;
+  item_category: string | null;
+  machine_new_tag_number: string | null;
+  comments: string | null;
+  imported_at: string | null;
+}
+
+export interface TransactionFilters {
+  item_code?: string;
+  po_number?: string;
+  transaction_type?: string;
+  start_date?: string;
+  end_date?: string;
+  skip?: number;
+  limit?: number;
+}
+
 export type ForecastStatus = "ok" | "no_demand" | "insufficient_data";
 
 export interface ForecastPeriod {
@@ -279,6 +322,22 @@ export const inventraApi = {
   getPurchaseOrders: () =>
     request<PurchaseOrder[]>("GET", "/purchase-orders?limit=500"),
 
+  getTransactions: (filters: TransactionFilters = {}) => {
+  const params = new URLSearchParams();
+
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      params.set(key, String(value));
+    }
+  });
+
+  const query = params.toString();
+
+  return request<InventoryTransaction[]>(
+    "GET",
+    `/transactions${query ? `?${query}` : ""}`
+  );
+},
   getForecast: (itemId: number) =>
     request<ForecastResponse>("GET", `/forecasting/${itemId}`),
 
