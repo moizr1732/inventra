@@ -34,8 +34,9 @@ async def demo_security_middleware(
     if request.method == "OPTIONS":
         return await call_next(request)
 
-    # Keep the health check publicly accessible for hosting providers.
-    if request.method == "GET" and request.url.path == "/health":
+    # Keep health checks publicly accessible under the Vercel function prefix.
+    health_path = request.url.path.removeprefix("/fastapi")
+    if request.method == "GET" and health_path == "/health":
         return await call_next(request)
 
     token = settings.DEMO_API_TOKEN
