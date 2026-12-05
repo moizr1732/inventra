@@ -7,6 +7,7 @@ import {
   Activity,
 } from "lucide-react";
 import type { ElementType } from "react";
+import { isValidInventoryItem } from "@/lib/inventory";
 
 import {
   inventraApi,
@@ -14,6 +15,10 @@ import {
   type ForecastResponse,
 } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
+
+import { redirect } from "next/navigation";
+import { hasValidSession } from "@/lib/auth";
+
 
 export const dynamic = "force-dynamic";
 
@@ -69,8 +74,8 @@ async function getForecastData(): Promise<{
     const response = await inventraApi.getInventory();
 
     const items: InventoryItem[] = (
-      Array.isArray(response) ? response : []
-    ).filter((item) => item.is_active !== false);
+     Array.isArray(response) ? response : []
+       ).filter(isValidInventoryItem);
 
     const results = await Promise.all(
       items.map(async (item) => {
@@ -298,6 +303,10 @@ function ForecastCard({
 }
 
 export default async function ForecastingPage() {
+  if (!(await hasValidSession())) {
+    redirect("/login");
+  }
+
   const { forecasts, errors } = await getForecastData();
 
   const withForecast = forecasts.filter((f) => f.status === "ok");

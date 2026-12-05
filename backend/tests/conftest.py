@@ -58,8 +58,7 @@ def clean_tables():
 
 @pytest.fixture()
 def client():
-    return TestClient(app, raise_server_exceptions=False)
-
+     return TestClient(app, raise_server_exceptions=False)
 
 @pytest.fixture()
 def alembic_cfg():

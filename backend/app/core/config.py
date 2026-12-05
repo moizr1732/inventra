@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str
     APP_ENV: str = "development"
+    DEMO_API_TOKEN: str | None = None
 
     GROQ_API_KEY: str | None = None
     GROQ_MODEL: str = "openai/gpt-oss-20b"

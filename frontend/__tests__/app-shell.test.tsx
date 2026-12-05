@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/AppShell";
 
 let currentPath = "/inventory";
-vi.mock("next/navigation", () => ({ usePathname: () => currentPath }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => currentPath,
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
 
 beforeEach(() => {
   currentPath = "/inventory";

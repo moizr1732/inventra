@@ -3,7 +3,7 @@ the existing domain services. Nothing here is remembered from conversation
 history and nothing is invented: when data is missing the text says so."""
 
 from __future__ import annotations
-
+import re
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -47,32 +47,88 @@ def money(value) -> str:
 
 
 def active_items(db: Session) -> list[InventoryItem]:
-    return list(db.scalars(select(InventoryItem).where(InventoryItem.is_active.is_(True)).order_by(InventoryItem.id)).all())
+    items = db.scalars(
+        select(InventoryItem)
+        .where(InventoryItem.is_active.is_(True))
+        .order_by(InventoryItem.id)
+    ).all()
 
+    return [
+        item
+        for item in items
+        if not any(
+            is_placeholder(value)
+            for value in (
+                item.item_code,
+                item.item_name,
+                item.unit_of_measure,
+            )
+        )
+    ]
 
 def risk_block(db: Session, item: InventoryItem, explain: bool = False) -> list[str]:
     risk = get_item_stock_risk(db, item.id)
+
     if risk is None:
-        return [f"Stock risk for {item.item_code} ({item.item_name}) could not be calculated."]
+        return [
+            f"Stock risk for {item.item_code} ({item.item_name}) could not be calculated."
+        ]
+
     unit = item.unit_of_measure
+
+    order_explanation = (
+        " (replenishment required)."
+        if risk["requires_replenishment"]
+        else " (no order needed; inventory position is already at or above the reorder point)."
+    )
+
     lines = [
         f"Stock risk for {item.item_code} ({item.item_name}): {RISK_LABELS[risk['risk_level']]}.",
         f"- Available stock: {fmt(risk['available_quantity'], 3, unit)}.",
         f"- Average daily consumption: {fmt(risk['average_daily_consumption'], 3, unit)}"
-        + (f" (over {risk['observed_days']} tracked days)." if risk["observed_days"] else " (no consumption recorded)."),
+        + (
+            f" (over {risk['observed_days']} tracked days)."
+            if risk["observed_days"]
+            else " (no consumption recorded)."
+        ),
         f"- Days of cover: {fmt(risk['days_of_cover'], 1, 'days')}.",
         f"- Lead time: {risk['lead_time_days']} days.",
         f"- Reorder point: {fmt(risk['calculated_reorder_point'], 3, unit)}.",
         f"- Open purchase orders not yet received: {fmt(risk['outstanding_open_po_quantity'], 3, unit)}.",
         f"- Suggested order quantity: {fmt(risk['suggested_order_quantity'], 3, unit)}"
-        + (" (replenishment required)." if risk["requires_replenishment"] else " (no order needed; open orders cover the reorder point)."),
+        + order_explanation,
     ]
+
+    if risk["days_of_cover"] is None:
+        lines.append(
+            "- Buffer above lead time: not available because days of cover cannot be calculated."
+        )
+    else:
+        buffer_days = (
+            Decimal(str(risk["days_of_cover"]))
+            - Decimal(str(risk["lead_time_days"]))
+        )
+
+        if buffer_days > 0:
+            lines.append(
+                f"- Buffer above lead time: {fmt(buffer_days, 1, 'days')}."
+            )
+        elif buffer_days == 0:
+            lines.append(
+                "- Buffer above lead time: 0 days (stock cover equals lead time)."
+            )
+        else:
+            lines.append(
+                f"- Stock cover is {fmt(abs(buffer_days), 1, 'days')} below lead time."
+            )
+
     if explain:
         lines += [
             "",
             "How this was calculated:",
             f"- Reorder point = average daily consumption x lead time + safety stock "
-            f"= {fmt(risk['average_daily_consumption'], 3)} x {risk['lead_time_days']} + {fmt(risk['safety_stock'], 3)}, "
+            f"= {fmt(risk['average_daily_consumption'], 3)} x {risk['lead_time_days']} + "
+            f"{fmt(risk['safety_stock'], 3)}, "
             f"not lower than the configured reorder level ({fmt(risk['reorder_level'], 3)}).",
             f"- Risk is Critical when days of cover ({fmt(risk['days_of_cover'], 1)}) is within the lead time, "
             "Low stock when available stock is at or below the reorder point, and Overstock when cover exceeds "
@@ -80,6 +136,7 @@ def risk_block(db: Session, item: InventoryItem, explain: bool = False) -> list[
             f"- Suggested order = reorder point minus inventory position ({fmt(risk['inventory_position'], 3, unit)}, "
             "available stock plus open purchase orders).",
         ]
+
     return lines
 
 
@@ -136,15 +193,19 @@ def risk_ranking_answer(db: Session):
     lines = []
     for risk, item in rows[:MAX_LIST]:
         status = RISK_LABELS[risk["risk_level"]]
+
         order = (
             f"; suggested order {fmt(risk['suggested_order_quantity'], 3, item.unit_of_measure)}"
             if risk["requires_replenishment"] else ""
         )
+
         lines.append(
             f"- {item.item_code} ({item.item_name}): {status}; "
             f"{fmt(risk['available_quantity'], 3, item.unit_of_measure)} available; "
-            f"{fmt(risk['days_of_cover'], 1, 'days')} of cover{order}."
+            f"{fmt(risk['days_of_cover'], 1, 'days')} of cover; "
+            f"{risk['lead_time_days']} days lead time{order}."
         )
+
 
     needing = sum(1 for r, _ in rows if r["requires_replenishment"])
     count_label = "eligible item" if len(rows) == 1 else "eligible items"
@@ -230,17 +291,41 @@ def planning_answer(db: Session, item: InventoryItem):
     )
 
 
+
 def purchase_orders_answer(db: Session, item: InventoryItem | None, open_only: bool):
     query = select(PurchaseOrder).order_by(PurchaseOrder.created_at.desc())
+
     if item is not None:
         query = query.where(PurchaseOrder.inventory_item_id == item.id)
+
     if open_only:
         query = query.where(PurchaseOrder.status.in_(OUTSTANDING_STATUSES))
-    orders = list(db.scalars(query.limit(MAX_LIST + 1)).all())
+
+    orders = [
+        order
+        for order in db.scalars(query).all()
+        if not any(
+            is_placeholder(value)
+            for value in (order.po_number, order.supplier_name)
+        )
+        and not re.search(
+    r"(^|[-_])test($|[-_])",
+    order.po_number or "",
+    flags=re.IGNORECASE,
+)
+    ]
+
     scope = f"for {item.item_code} ({item.item_name}) " if item else ""
     qualifier = "open " if open_only else ""
+
     if not orders:
-        return f"No {qualifier}purchase orders were found {scope}.".replace("  ", " ").strip(), ["Purchase order database"]
+        return (
+            f"No {qualifier}purchase orders were found {scope}."
+            .replace("  ", " ")
+            .strip(),
+            ["Purchase order database"],
+        )
+
     lines = []
     for order in orders[:MAX_LIST]:
         lines.append(
@@ -248,12 +333,19 @@ def purchase_orders_answer(db: Session, item: InventoryItem | None, open_only: b
             f"ordered {fmt(order.ordered_quantity, 3)}; received {fmt(order.received_quantity, 3)}; "
             f"remaining {fmt(order.remaining_quantity, 3)}."
         )
+
     more = "\nShowing the 25 most recent; there are more." if len(orders) > MAX_LIST else ""
     note = (
         "\nDraft and pending orders are not yet committed to a supplier, so they are not counted as incoming stock."
         if open_only else ""
     )
-    return f"Purchase orders {scope}({len(orders[:MAX_LIST])} shown):\n" + "\n".join(lines) + more + note, ["Purchase order database"]
+
+    return (
+        f"Purchase orders {scope}({len(orders[:MAX_LIST])} shown):\n"
+        + "\n".join(lines) + more + note,
+        ["Purchase order database"],
+    )
+
 
 
 def inventory_detail_answer(item: InventoryItem):

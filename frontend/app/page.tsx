@@ -19,6 +19,14 @@ import {
   type StockRisk,
 } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
+import { redirect } from "next/navigation";
+import { hasValidSession } from "@/lib/auth";
+
+import {
+  isValidDemoPurchaseOrder,
+  isValidInventoryItem,
+} from "@/lib/inventory";
+
 import { needsAttention } from "@/lib/risk";
 
 export const dynamic = "force-dynamic";
@@ -67,10 +75,20 @@ async function getDashboardData() {
   ]);
 
   const inventory: InventoryItem[] =
-    inventoryResult.status === "fulfilled" ? inventoryResult.value : [];
+    inventoryResult.status === "fulfilled"
+      ? inventoryResult.value.filter(isValidInventoryItem)
+      : [];
 
-  const orders: PurchaseOrder[] =
-    ordersResult.status === "fulfilled" ? ordersResult.value : [];
+  const validInventoryItemIds = new Set(
+  inventory.map((item) => item.id)
+);
+
+const orders: PurchaseOrder[] =
+  ordersResult.status === "fulfilled"
+    ? ordersResult.value.filter((order) =>
+        isValidDemoPurchaseOrder(order, validInventoryItemIds)
+      )
+    : [];
 
   const riskResults = await Promise.allSettled(
     inventory.map((item) => inventraApi.getStockRisk(item.id))
@@ -96,10 +114,16 @@ async function getDashboardData() {
     risks,
     inventoryAvailable: inventoryResult.status === "fulfilled",
     ordersAvailable: ordersResult.status === "fulfilled",
-    risksAvailable: riskResults.every((result) => result.status === "fulfilled"),
-    criticalCount: risks.filter((risk) => risk.risk_level === "critical").length,
+    risksAvailable: riskResults.every(
+      (result) => result.status === "fulfilled"
+    ),
+    criticalCount: risks.filter(
+      (risk) => risk.risk_level === "critical"
+    ).length,
     attentionRisks: risks.filter(needsAttention),
-    replenishmentCount: risks.filter((risk) => risk.requires_replenishment).length,
+    replenishmentCount: risks.filter(
+      (risk) => risk.requires_replenishment
+    ).length,
     activeOrders: orders.filter((order) =>
       activeStatuses.includes(order.status.toLowerCase())
     ),
@@ -126,6 +150,10 @@ function statusClass(status: string) {
 }
 
 export default async function DashboardPage() {
+  if (!(await hasValidSession())) {
+    redirect("/login");
+  }
+
   const data = await getDashboardData();
 
   const recentOrders = [...data.orders]

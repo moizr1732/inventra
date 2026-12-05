@@ -4,7 +4,20 @@ import ForecastingPage from "@/app/forecasting/page";
 import { ApiError, inventraApi } from "@/lib/api";
 import { forecast, item } from "./fixtures";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/forecasting" }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/forecasting",
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+  redirect: vi.fn(),
+}));
+
+vi.mock("@/lib/auth", () => ({
+  hasValidSession: vi.fn().mockResolvedValue(true),
+}));
+
+
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {

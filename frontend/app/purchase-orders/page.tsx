@@ -19,7 +19,11 @@ import {
   type PurchaseOrder,
   type InventoryItem,
 } from "@/lib/api";
+
 import { AppShell } from "@/components/AppShell";
+
+import { isValidDemoPurchaseOrder,isValidInventoryItem,
+} from "@/lib/inventory";
 
 function formatNumber(value: number | string | undefined | null) {
   return Number(value ?? 0).toLocaleString("en-US", {
@@ -95,16 +99,27 @@ export default function PurchaseOrdersPage() {
   const [error, setError] = useState("");
 
   async function fetchPurchaseData() {
-    const [orderData, inventoryData] = await Promise.all([
-      inventraApi.getPurchaseOrders(),
-      inventraApi.getInventory(),
-    ]);
-    return {
-      orders: Array.isArray(orderData) ? orderData : [],
-      inventory: Array.isArray(inventoryData) ? inventoryData : [],
-    };
-  }
+  const [orderData, inventoryData] = await Promise.all([
+    inventraApi.getPurchaseOrders(),
+    inventraApi.getInventory(),
+  ]);
 
+  const inventory = Array.isArray(inventoryData)
+    ? inventoryData.filter(isValidInventoryItem)
+    : [];
+
+  const validInventoryItemIds = new Set(
+    inventory.map((item) => item.id)
+  );
+
+  const orders = Array.isArray(orderData)
+    ? orderData.filter((order) =>
+        isValidDemoPurchaseOrder(order, validInventoryItemIds)
+      )
+    : [];
+
+  return { orders, inventory };
+}
   // Initial load. The cancelled flag stops a stale response updating an unmounted view.
   useEffect(() => {
     let cancelled = false;

@@ -40,7 +40,7 @@ beforeEach(() => {
     if (id === 1) return risk({ item_id: 1, risk_level: "critical", requires_replenishment: true });
     if (id === 2) return risk({ item_id: 2, item_code: "FAB-002", item_name: "Linen Fabric", risk_level: "low_stock" });
     return risk({ item_id: 3, item_code: "THR-010", risk_level: "normal" });
-  });
+  })
   api.getPurchaseOrders.mockResolvedValue([order({ id: 1, status: "approved" }), order({ id: 2, po_number: "PO-2026-002", status: "received", remaining_quantity: "0" })]);
 });
 
@@ -50,6 +50,41 @@ describe("Dashboard rendering", () => {
     expect(metricValue("Critical items")).toBe("1");
     expect(metricValue("Items to reorder")).toBe("1");
   });
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/",
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+  redirect: vi.fn(),
+}));
+
+vi.mock("@/lib/auth", () => ({
+  hasValidSession: vi.fn().mockResolvedValue(true),
+}));
+
+  it("excludes placeholder and inactive inventory records", async () => {
+    api.getInventory.mockResolvedValue([
+      item({ id: 1, item_code: "FAB-001", item_name: "Cotton Fabric" }),
+      item({ id: 2, item_code: "string", item_name: "string" }),
+      item({
+        id: 3,
+        item_code: "FAB-003",
+        item_name: "Inactive Fabric",
+        is_active: false,
+      }),
+    ]);
+
+    await renderDashboard();
+
+    expect(metricValue("Inventory items")).toBe("1");
+    expect(api.getStockRisk).toHaveBeenCalledTimes(1);
+    expect(api.getStockRisk).toHaveBeenCalledWith(1);
+    expect(screen.queryByText("Inactive Fabric")).toBeNull();
+  });
+
+
 
   it("shows a live status when every request succeeds", async () => {
     await renderDashboard();

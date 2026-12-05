@@ -40,6 +40,28 @@ def test_intents_are_detected(message, intent):
     assert intent in understand(message).intents
 
 
+def test_risk_question_with_lead_time_keeps_stock_risk_intent():
+    u = understand(
+        "Identify inventory risks. Explain the stock cover, lead time, "
+        "and whether replenishment is currently needed."
+    )
+
+    assert "risk" in u.intents
+    assert "config_explain" not in u.intents
+
+
+def test_same_item_metric_comparison_is_not_item_comparison():
+    u = understand(
+        "For FAB-001, what is its lead time in days? "
+        "Compare it with its current stock cover and explain "
+        "how many days of buffer remain before the lead-time threshold."
+    )
+
+    assert u.compare is False
+    assert "risk" in u.intents
+    assert "config_explain" not in u.intents
+
+
 def test_pronoun_references_are_flagged():
     assert understand("Is it at risk?").uses_pronoun
     assert understand("What about its forecast?").uses_pronoun

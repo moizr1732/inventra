@@ -260,7 +260,36 @@ def handle_message(
 
     # Transaction history uses a separate dataset from current inventory.
     # Handle it before inventory-item resolution and Groq classification.
-    if "transactions" in u.intents:
+    transaction_followup_phrases = (
+        "total quantity",
+        "total qty",
+        "signed quantity",
+        "signed qty",
+        "transaction quantity",
+        "transaction value",
+        "total valuation",
+        "total value",
+        "how many transactions",
+        "number of transactions",
+        "number of records",
+        "record count",
+    )
+
+    has_transaction_context = bool(
+        conversation.context_transaction_filters
+    )
+    is_transaction_aggregate_followup = (
+        has_transaction_context
+        and any(
+            phrase in message.casefold()
+            for phrase in transaction_followup_phrases
+        )
+    )
+
+    if (
+        "transactions" in u.intents
+        or is_transaction_aggregate_followup
+    ):
         answer, sources, filters = A.inventory_transactions_answer_with_context(
             db,
             message,

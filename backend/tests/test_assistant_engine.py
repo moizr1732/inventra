@@ -189,12 +189,10 @@ def test_failed_answer_reports_error(client, cotton, monkeypatch):
     assert body["intent"] == "error"
     assert "problem retrieving the information" in body["answer"].lower()
 
-
 def test_item_code_question(client, cotton):
     body = chat(client, "What is the forecast for FAB-001?")
     assert body["intent"] == "forecast"
     assert "Demand forecast for FAB-001" in body["answer"]
-
 
 def test_follow_up_questions_resolve_it_from_conversation(client, cotton):
     first = chat(client, "Tell me about Cotton Fabric.")
@@ -206,12 +204,10 @@ def test_follow_up_questions_resolve_it_from_conversation(client, cotton):
     why = chat(client, "Why is it risky?", cid)
     assert "How this was calculated" in why["answer"]
 
-
 def test_pronoun_without_context_asks_which_item(client, cotton):
     body = chat(client, "Is it at risk?")
     assert body["intent"] == "clarification"
     assert "name or code" in body["answer"]
-
 
 def test_ambiguous_partial_name_asks_instead_of_guessing(client, cotton):
     make_item(client, code="FAB-002", name="Cotton Thread", on_hand=5)
@@ -220,14 +216,12 @@ def test_ambiguous_partial_name_asks_instead_of_guessing(client, cotton):
     assert "more than one item" in body["answer"]
     assert "FAB-001" in body["answer"] and "FAB-002" in body["answer"]
 
-
 def test_multiple_requests_in_one_message_are_all_answered(client, cotton):
     body = chat(client, "Show me the stock position for Cotton Fabric, tell me whether it is at risk, and show its demand forecast.")
     assert {"inventory", "risk", "forecast"} <= set(body["intent"].split("+"))
     assert "Available" in body["answer"]
     assert "Stock risk for FAB-001" in body["answer"]
     assert "Demand forecast for FAB-001" in body["answer"]
-
 
 def test_forecast_without_item_asks_which_one(client, cotton):
     body = chat(client, "Forecast demand")
@@ -240,6 +234,41 @@ def test_risk_question_without_item_ranks_all_items(client, cotton):
     assert body["intent"] == "risk"
     assert "Stock risk across 2 eligible items" in body["answer"]
 
+
+def test_risk_ranking_includes_lead_time(client, cotton):
+    body = chat(client, "Which products are at risk of running out?")
+
+    assert body["intent"] == "risk"
+    assert "FAB-001" in body["answer"]
+    assert "5 days lead time" in body["answer"]
+
+def test_single_item_risk_explains_buffer_above_lead_time(client, cotton):
+    body = chat(
+        client,
+        "For FAB-001, what is its lead time in days? "
+        "Compare it with its current stock cover and explain "
+        "how many days of buffer remain before the lead-time threshold."
+    )
+
+    assert body["intent"] == "risk"
+    assert "Stock risk for FAB-001" in body["answer"]
+    assert "- Lead time: 5 days." in body["answer"]
+    assert "- Days of cover: 10 days." in body["answer"]
+    assert "Buffer above lead time: 5 days." in body["answer"]
+
+def test_no_replenishment_explanation_uses_inventory_position(client, cotton):
+    body = chat(
+        client,
+        "For FAB-001, identify its stock risk and whether replenishment is needed."
+    )
+
+    assert body["intent"] == "risk"
+    assert "- Open purchase orders not yet received: 0 m." in body["answer"]
+    assert (
+        "no order needed; inventory position is already at or above "
+        "the reorder point"
+    ) in body["answer"]
+
 def test_risk_ranking_excludes_placeholder_records_but_keeps_valid_items(client, cotton):
     make_item(client, code="string", name="string", unit="string", on_hand=0,
               lead_time_days=0, unit_cost=0)
@@ -251,11 +280,24 @@ def test_risk_ranking_excludes_placeholder_records_but_keeps_valid_items(client,
     assert "string" not in body["answer"]
     assert "Stock risk across 1 eligible item" in body["answer"]
 
-def test_inventory_summary_lists_active_items(client, cotton):
-    body = chat(client, "Show me the inventory overview")
-    assert "Current inventory position" in body["answer"]
-    assert "FAB-001" in body["answer"]
+def test_inventory_summary_excludes_placeholder_records(client, cotton):
+    make_item(
+        client,
+        code="string",
+        name="string",
+        unit="string",
+        on_hand=0,
+        lead_time_days=0,
+        unit_cost=0,
+    )
 
+    body = chat(client, "Show me the inventory overview")
+
+    assert "Current inventory position (1 active items)" in body["answer"]
+    assert "FAB-001" in body["answer"]
+    assert "Cotton Fabric" in body["answer"]
+    assert "string" not in body["answer"]
+    assert "975" not in body["answer"] or "1,125" not in body["answer"]
 
 def test_answers_never_reuse_old_numbers_from_memory(client, cotton):
     first = chat(client, "How much stock do we have of FAB-001?")
@@ -337,6 +379,30 @@ def test_all_purchase_orders_when_no_item_named(client, cotton):
     assert "PO-ALL" in body["answer"]
 
 
+def test_purchase_order_list_excludes_test_and_placeholder_records(client, cotton):
+    for po_number, supplier in [
+        ("PO-DEMO-001", "AGI Demo Supplier"),
+        ("PO-OPEN-TEST-001", "AGI Demo Supplier"),
+        ("PO-PLACEHOLDER", "string"),
+    ]:
+        client.post("/purchase-orders", json={
+            "po_number": po_number,
+            "inventory_item_id": cotton["id"],
+            "supplier_name": supplier,
+            "ordered_quantity": "10",
+            "order_date": "2026-01-01",
+            "unit_cost": "1.5",
+        })
+
+    body = chat(client, "Show me purchase orders for FAB-001")
+
+    assert body["intent"] == "purchase_orders"
+    assert "PO-DEMO-001" in body["answer"]
+    assert "PO-OPEN-TEST-001" not in body["answer"]
+    assert "PO-PLACEHOLDER" not in body["answer"]
+    assert "string" not in body["answer"]
+
+
 # ---- read-only and unsupported -------------------------------------------------
 
 @pytest.mark.parametrize("message", [
@@ -389,8 +455,6 @@ def test_what_if_follow_up_applies_to_the_current_item(client, cotton):
 def test_what_if_without_any_context_still_asks_which_item(client, cotton):
     body = chat(client, "What if demand increases by 20%?")
     assert body["intent"] == "clarification"
-
-
 
 def test_transaction_followup_filters_are_retained_replaced_and_persisted(client):
     from app.models import AssistantConversation
@@ -482,3 +546,33 @@ def test_transaction_followup_filters_are_retained_replaced_and_persisted(client
         assert "valuation" not in saved_filters
     finally:
         db.close()
+
+
+
+def test_transaction_quantity_followup_uses_previous_transaction_context(client):
+    # Seed five ITM-002 records whose signed quantities total -170 KG.
+    seed_transaction("ITM-002", "Chemical Item B", -20, -240, 20)
+    seed_transaction("ITM-002", "Chemical Item B", -30, -360, 21)
+    seed_transaction("ITM-002", "Chemical Item B", -40, -480, 22)
+    seed_transaction("ITM-002", "Chemical Item B", -45, -540, 23)
+    seed_transaction("ITM-002", "Chemical Item B", -35, -420, 24)
+
+    first_response = chat(
+        client,
+        "Show me transaction history for ITM-002.",
+    )
+    conversation_id = first_response["conversation_id"]
+
+    assert first_response["intent"] == "transactions"
+    assert "Transaction records: 5" in first_response["answer"]
+
+    followup_response = chat(
+        client,
+        "What was the total quantity for ITM-002?",
+        conversation_id,
+    )
+
+    assert followup_response["intent"] == "transactions"
+    assert "-170" in followup_response["answer"]
+    assert "KG" in followup_response["answer"]
+    assert "Current inventory position" not in followup_response["answer"]

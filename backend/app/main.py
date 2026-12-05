@@ -1,5 +1,5 @@
 import logging
-
+from app.core.security import demo_security_middleware
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.transactions import router as transactions_router
@@ -20,6 +20,7 @@ app = FastAPI(
     version="0.2.0",
 )
 
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -27,6 +28,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
 )
+
+app.middleware("http")(demo_security_middleware)
 
 register_error_handlers(app)
 
@@ -37,7 +40,6 @@ app.include_router(transactions_router)
 app.include_router(purchase_orders_router)
 app.include_router(forecasting_router)
 app.include_router(assistant_router)
-
 
 @app.get("/")
 def root():

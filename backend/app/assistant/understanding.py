@@ -88,12 +88,12 @@ _PATTERNS = {
         r"cover|coverage|days of cover|running low)\b"
     ),
     # Strong risk wording. "Replenishment" alone is not enough to ask for a risk report.
-    "risk_strong": re.compile(
+        "risk_strong": re.compile(
         r"\b(risks?|risky|at risk|shortages?|running out|run out|runs out|out of stock|stock ?out|low stock|"
         r"critical|overstock\w*|enough|sufficient\w*|buy more|purchase more|order more|need to (buy|purchase|order)|"
         r"do we need|should we (buy|order|purchase)|how much (to )?(buy|order|purchase)|reorder quantity|"
-        r"order quantity|suggested order|quantity to order|running low|days of cover)\b"
-    ),
+        r"order quantity|suggested order|quantity to order|running low|days of cover|stock cover)\b"
+),
     "forecast": re.compile(
         r"\b(forecasts?|forecasting|predict\w*|projections?|future demand|expected demand|"
         r"next (three |3 )?(months?|periods?)|demand (trend|outlook)|how much will (we|i) (use|need|consume))\b"
@@ -271,13 +271,22 @@ def understand(message: str) -> Understanding:
     for name in ("data_quality", "general_analysis", "config_explain", "validation_rules", "recommendation"):
         if _has(name, remainder):
             analytic.append(name)
-    result.explain = _has("explain", remainder)
+        result.explain = _has("explain", remainder)
 
-    # A configuration question is only a configuration question when it asks for an explanation.
+    result.risk_strong = _has("risk_strong", remainder)
+
+    # A configuration question is only a configuration question
+    # when it asks for an explanation.
     if "config_explain" in analytic and not (result.explain or "why" in remainder):
         analytic.remove("config_explain")
 
-    result.risk_strong = _has("risk_strong", remainder)
+    # Strong stock-risk requests take priority over incidental
+    # configuration terms such as lead time and reorder level.
+    if result.risk_strong and "config_explain" in analytic:
+        analytic.remove("config_explain")
+
+    intents.extend(analytic)
+
     intents.extend(analytic)
 
     if analytic:
@@ -302,8 +311,26 @@ def understand(message: str) -> Understanding:
     if ordinal:
         result.ordinal = ORDINALS[ordinal.group(1)]
 
-    # A comparison of items. Forecast-vs-actual comparisons stay "unsupported".
-    result.compare = _has("compare", remainder) and result.unsupported is None
+        # Comparing two measurements of one item is not an item comparison.
+    metric_terms = (
+        "lead time",
+        "stock cover",
+        "days of cover",
+        "available stock",
+        "reorder point",
+        "safety stock",
+        "reserved stock",
+        "on hand",
+    )
+    is_metric_comparison = (
+        sum(term in remainder for term in metric_terms) >= 2
+    )
+
+    result.compare = (
+        _has("compare", remainder)
+        and result.unsupported is None
+        and not is_metric_comparison
+    )
 
     for phrase, canonical in CONFIG_FIELDS:
         if phrase in remainder:

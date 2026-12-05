@@ -10,6 +10,9 @@ import { AppShell, InlineNotice } from "@/components/AppShell";
 import { inventraApi, type InventoryTransaction } from "@/lib/api";
 import TransactionTable from "./TransactionTable";
 
+import { redirect } from "next/navigation";
+import { hasValidSession } from "@/lib/auth";
+
 export const dynamic = "force-dynamic";
 
 function formatNumber(value: number | string | null | undefined) {
@@ -92,6 +95,10 @@ async function getTransactions(): Promise<{
 }
 
 export default async function TransactionHistoryPage() {
+  if (!(await hasValidSession())) {
+    redirect("/login");
+  }
+
   const { transactions, error } = await getTransactions();
 
   const transactionCount = transactions.length;

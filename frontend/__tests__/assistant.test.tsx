@@ -4,7 +4,13 @@ import AssistantPage from "@/app/assistant/page";
 import { ApiError, inventraApi, type AssistantResponse } from "@/lib/api";
 import { item } from "./fixtures";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/assistant" }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/assistant",
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {

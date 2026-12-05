@@ -1,4 +1,3 @@
-
 import {
   AlertTriangle,
   Boxes,
@@ -6,8 +5,12 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { ElementType } from "react";
+import { isValidInventoryItem } from "@/lib/inventory";
 import InventoryTable from "./InventoryTable";
 import { needsAttention } from "@/lib/risk";
+
+import { redirect } from "next/navigation";
+import { hasValidSession } from "@/lib/auth";
 
 import {
   inventraApi,
@@ -62,13 +65,7 @@ async function getInventoryData(): Promise<{
     const response = await inventraApi.getInventory();
 
     const items = (Array.isArray(response) ? response : []).filter(
-      (item) =>
-        item.is_active !== false &&
-        item.item_code?.trim() &&
-        item.item_code.toLowerCase() !== "string" &&
-        item.item_name?.trim() &&
-        item.item_name.toLowerCase() !== "string"
-    );
+  isValidInventoryItem);
 
     const riskResults = await Promise.all(
       items.map(async (item) => {
@@ -96,6 +93,10 @@ async function getInventoryData(): Promise<{
 }
 
 export default async function InventoryPage() {
+  if (!(await hasValidSession())) {
+    redirect("/login");
+  }
+
   const { items, risks } = await getInventoryData();
 
   const totalItems = items.length;

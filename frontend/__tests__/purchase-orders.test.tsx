@@ -4,7 +4,15 @@ import PurchaseOrdersPage from "@/app/purchase-orders/page";
 import { ApiError, inventraApi } from "@/lib/api";
 import { item, order } from "./fixtures";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/purchase-orders" }));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/purchase-orders",
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {

@@ -7,8 +7,24 @@
  * the interface loading forever.
  */
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const CLIENT_API_BASE_URL = "/api/backend";
+
+function getApiBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    return CLIENT_API_BASE_URL;
+  }
+
+  const backendUrl = process.env.BACKEND_API_URL?.trim();
+
+  if (!backendUrl) {
+    throw new ApiError(
+      "Backend API URL is not configured.",
+      503
+    );
+  }
+
+  return backendUrl.replace(/\/+$/, "");
+}
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const ASSISTANT_TIMEOUT_MS = 30_000;
@@ -251,25 +267,58 @@ async function request<T>(
   endpoint: string,
   options: { body?: unknown; timeoutMs?: number } = {}
 ): Promise<T> {
+  const isServerRequest = typeof window === "undefined";
+  const apiBaseUrl = getApiBaseUrl();
+
+  const headers = new Headers();
+
+  if (options.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  // Backend credentials must only be attached to server-side requests.
+  if (isServerRequest) {
+    const backendToken = process.env.DEMO_API_TOKEN?.trim();
+
+    if (!backendToken) {
+      throw new ApiError(
+        "Backend API authentication is not configured.",
+        503
+      );
+    }
+
+    headers.set("Authorization", `Bearer ${backendToken}`);
+  }
+
   const controller = new AbortController();
+
   const timer = setTimeout(
     () => controller.abort(),
     options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   );
 
   let response: Response;
+
   try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    response = await fetch(`${apiBaseUrl}${endpoint}`, {
       method,
       cache: "no-store",
+      credentials: "same-origin",
       signal: controller.signal,
-      headers: options.body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers,
+      body:
+        options.body === undefined
+          ? undefined
+          : JSON.stringify(options.body),
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new ApiError("The request timed out. Please try again.", null);
+      throw new ApiError(
+        "The request timed out. Please try again.",
+        null
+      );
     }
+
     throw new ApiError(
       "Cannot reach the Inventra backend. Check that it is running.",
       null
@@ -278,9 +327,12 @@ async function request<T>(
     clearTimeout(timer);
   }
 
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204) {
+    return undefined as T;
+  }
 
   let body: unknown = null;
+
   try {
     body = await response.json();
   } catch {
@@ -289,13 +341,17 @@ async function request<T>(
 
   if (!response.ok) {
     throw new ApiError(
-      messageFromBody(body, `Request failed with status ${response.status}.`),
+      messageFromBody(
+        body,
+        `Request failed with status ${response.status}.`
+      ),
       response.status
     );
   }
 
   return body as T;
 }
+
 
 /** Fetch every active inventory item, following pagination. */
 async function getAllInventory(): Promise<InventoryItem[]> {
