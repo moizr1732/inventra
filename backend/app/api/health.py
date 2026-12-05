@@ -1,3 +1,6 @@
+
+import logging
+
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 
@@ -13,10 +16,16 @@ def health_check():
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
     except Exception:
+        logging.exception("Health check database connection failed")
         raise HTTPException(
             status_code=503,
-            detail={"status": "unhealthy", "application": "Inventra", "database": "disconnected"},
+            detail={
+                "status": "unhealthy",
+                "application": "Inventra",
+                "database": "disconnected",
+            },
         )
+
     return {
         "status": "healthy",
         "application": "Inventra",
