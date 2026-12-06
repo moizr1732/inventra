@@ -275,6 +275,18 @@ def understand(message: str) -> Understanding:
 
     result.risk_strong = _has("risk_strong", remainder)
 
+    # A requested "recommended action" is part of a stock-risk
+    # report, not a separate analytical recommendation request.
+    if (
+        result.risk_strong
+        and "recommendation" in analytic
+        and re.search(
+            r"\brecommended (?:replenishment )?actions?\b",
+            remainder,
+        )
+    ):
+        analytic.remove("recommendation")
+
     # A configuration question is only a configuration question
     # when it asks for an explanation.
     if "config_explain" in analytic and not (result.explain or "why" in remainder):
@@ -284,8 +296,6 @@ def understand(message: str) -> Understanding:
     # configuration terms such as lead time and reorder level.
     if result.risk_strong and "config_explain" in analytic:
         analytic.remove("config_explain")
-
-    intents.extend(analytic)
 
     intents.extend(analytic)
 

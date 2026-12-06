@@ -50,6 +50,30 @@ def test_risk_question_with_lead_time_keeps_stock_risk_intent():
     assert "config_explain" not in u.intents
 
 
+@pytest.mark.parametrize("message", [
+    (
+        "Which inventory items are at risk of running out? "
+        "Explain their current stock, consumption trend, and recommended action"
+    ),
+    (
+        "Show the stock risk ranking for all active inventory items "
+        "using current database data. Include available stock, reorder "
+        "level, safety stock, days of cover, and recommended action."
+    ),
+])
+def test_recommended_action_in_stock_risk_question_keeps_risk_intent(message):
+    u = understand(message)
+
+    assert "risk" in u.intents
+    assert "recommendation" not in u.intents
+    assert u.risk_strong
+
+
+def test_standalone_recommendation_intent_is_preserved():
+    u = understand("What changes would you recommend?")
+
+    assert "recommendation" in u.intents
+
 def test_same_item_metric_comparison_is_not_item_comparison():
     u = understand(
         "For FAB-001, what is its lead time in days? "
