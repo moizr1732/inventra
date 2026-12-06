@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/AppShell";
 
 let currentPath = "/inventory";
@@ -76,5 +76,34 @@ describe("AppShell mobile drawer", () => {
     const drawer = document.getElementById("mobile-navigation") as HTMLElement;
     fireEvent.click(within(drawer).getByRole("link", { name: "Forecasting" }));
     expect(screen.getByRole("button", { name: "Open navigation" })).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("AppShell sign out", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("offers a Sign out button in the navigation", () => {
+    render(<AppShell><main>content</main></AppShell>);
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  });
+
+  it("asks the server to end the session when Sign out is clicked", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AppShell><main>content</main></AppShell>);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/auth/logout");
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST" });
+  });
+
+  it("shows an error when sign out fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
+    render(<AppShell><main>content</main></AppShell>);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unable to sign out. Please try again.");
   });
 });
