@@ -1,4 +1,3 @@
-
 from datetime import date
 from decimal import Decimal
 
@@ -7,6 +6,7 @@ import pytest
 from app.database.session import SessionLocal
 from app.models.inventory_transaction import InventoryTransaction
 
+from app.core.config import settings
 
 @pytest.fixture()
 def transaction_db():
@@ -15,6 +15,16 @@ def transaction_db():
         yield db
     finally:
         db.close()
+
+
+@pytest.fixture()
+def auth_headers(monkeypatch):
+    test_token = "inventra-test-only-token"
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "DEMO_API_TOKEN", test_token)
+
+    return {"Authorization": f"Bearer {test_token}"}
 
 
 @pytest.fixture()
@@ -65,8 +75,8 @@ def sample_transactions(transaction_db):
     transaction_db.commit()
 
 
-def test_list_transactions(client, sample_transactions):
-    response = client.get("/transactions")
+def test_list_transactions(client, sample_transactions, auth_headers):
+    response = client.get("/transactions", headers=auth_headers)
 
     assert response.status_code == 200, response.text
     records = response.json()
@@ -76,8 +86,12 @@ def test_list_transactions(client, sample_transactions):
     assert records[0]["transaction_quantity"] == "20.000"
 
 
-def test_filter_transactions_by_item_code(client, sample_transactions):
-    response = client.get("/transactions", params={"item_code": "itm-001"})
+def test_filter_transactions_by_item_code(client, sample_transactions, auth_headers):
+    response = client.get(
+        "/transactions",
+        params={"item_code": "itm-001"},
+        headers=auth_headers,
+    )
 
     assert response.status_code == 200
     records = response.json()
@@ -86,8 +100,12 @@ def test_filter_transactions_by_item_code(client, sample_transactions):
     assert all(record["item_code"] == "ITM-001" for record in records)
 
 
-def test_filter_transactions_by_purchase_order(client, sample_transactions):
-    response = client.get("/transactions", params={"po_number": "PO-1001"})
+def test_filter_transactions_by_purchase_order(client, sample_transactions, auth_headers):
+    response = client.get(
+        "/transactions",
+        params={"po_number": "PO-1001"},
+        headers=auth_headers,
+    )
 
     assert response.status_code == 200
     records = response.json()
@@ -96,10 +114,11 @@ def test_filter_transactions_by_purchase_order(client, sample_transactions):
     assert all(record["po_number"] == "PO-1001" for record in records)
 
 
-def test_filter_transactions_by_type(client, sample_transactions):
+def test_filter_transactions_by_type(client, sample_transactions, auth_headers):
     response = client.get(
         "/transactions",
         params={"transaction_type": "issue"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -109,13 +128,14 @@ def test_filter_transactions_by_type(client, sample_transactions):
     assert all(record["transaction_type"] == "Issue" for record in records)
 
 
-def test_filter_transactions_by_date_range(client, sample_transactions):
+def test_filter_transactions_by_date_range(client, sample_transactions, auth_headers):
     response = client.get(
         "/transactions",
         params={
             "start_date": "2025-01-01",
             "end_date": "2025-01-31",
         },
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -125,10 +145,11 @@ def test_filter_transactions_by_date_range(client, sample_transactions):
     assert all(record["item_code"] == "ITM-001" for record in records)
 
 
-def test_transaction_pagination(client, sample_transactions):
+def test_transaction_pagination(client, sample_transactions, auth_headers):
     response = client.get(
         "/transactions",
         params={"skip": 1, "limit": 1},
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -138,26 +159,53 @@ def test_transaction_pagination(client, sample_transactions):
     assert records[0]["item_code"] == "ITM-001"
 
 
-def test_invalid_date_range_is_rejected(client, sample_transactions):
+def test_invalid_date_range_is_rejected(client, sample_transactions, auth_headers):
     response = client.get(
         "/transactions",
         params={
             "start_date": "2025-02-01",
             "end_date": "2025-01-01",
         },
+        headers=auth_headers,
     )
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Start date cannot be after end date."
 
 
-def test_transaction_endpoint_is_read_only(client, sample_transactions):
-    before = client.get("/transactions").json()
+def test_transaction_endpoint_is_read_only(
+    client, sample_transactions, auth_headers
+):
+    before = client.get(
+        "/transactions",
+        headers=auth_headers,
+    ).json()
 
-    assert client.post("/transactions", json={}).status_code == 405
-    assert client.patch("/transactions", json={}).status_code == 405
-    assert client.delete("/transactions").status_code == 405
+    post_response = client.post(
+        "/transactions",
+        headers=auth_headers,
+        json={},
+    )
+    assert post_response.status_code == 403
+    assert post_response.json()["detail"] == "This demo API is read-only."
 
-    after = client.get("/transactions").json()
+    patch_response = client.patch(
+        "/transactions",
+        headers=auth_headers,
+        json={},
+    )
+    assert patch_response.status_code == 403
+    assert patch_response.json()["detail"] == "This demo API is read-only."
 
+    delete_response = client.delete(
+        "/transactions",
+        headers=auth_headers,
+    )
+    assert delete_response.status_code == 403
+    assert delete_response.json()["detail"] == "This demo API is read-only."
+
+    after = client.get(
+        "/transactions",
+        headers=auth_headers,
+    ).json()
     assert after == before

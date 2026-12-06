@@ -13,6 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -45,7 +46,12 @@ class InventoryTransaction(Base):
     source_file: Mapped[str] = mapped_column(String(255), nullable=False)
     source_sheet: Mapped[str] = mapped_column(String(100), nullable=False)
     source_row_number: Mapped[int] = mapped_column(Integer, nullable=False)
-
+    
+    # Original Excel row preserved for auditing and traceability.
+    raw_source_data: Mapped[dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
     # Original Excel transaction fields.
     org_from: Mapped[str | None] = mapped_column(String(100))
     sub_inventory_from: Mapped[str | None] = mapped_column(String(150))
