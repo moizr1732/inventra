@@ -12,6 +12,10 @@ os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
 os.environ.setdefault("POSTGRES_PORT", "5432")
 os.environ.setdefault("POSTGRES_DB", "inventra_test")
 os.environ["GROQ_API_KEY"] = ""
+# Tests must never inherit production security settings from backend/.env.
+# Production-mode behaviour is covered explicitly in test_demo_security.py.
+os.environ["APP_ENV"] = "development"
+os.environ["DEMO_API_TOKEN"] = ""
 
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402
@@ -48,17 +52,18 @@ def clean_tables():
     with engine.begin() as conn:
         conn.execute(
             text(
-                    "TRUNCATE assistant_messages, assistant_conversations, forecast_overrides, "
-                    "inventory_consumption, purchase_orders, inventory_transactions, "
-                    "inventory_items RESTART IDENTITY CASCADE"
-)
+                "TRUNCATE assistant_messages, assistant_conversations, forecast_overrides, "
+                "inventory_consumption, purchase_orders, inventory_transactions, "
+                "inventory_items RESTART IDENTITY CASCADE"
+            )
         )
     yield
 
 
 @pytest.fixture()
 def client():
-     return TestClient(app, raise_server_exceptions=False)
+    return TestClient(app, raise_server_exceptions=False)
+
 
 @pytest.fixture()
 def alembic_cfg():
