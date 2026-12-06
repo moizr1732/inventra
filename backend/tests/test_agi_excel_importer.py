@@ -238,3 +238,25 @@ def test_transaction_date_is_parsed_as_date(tmp_path):
     row = result.rows[0]
 
     assert row.values["transaction_date"] == date(2025, 11, 5)
+
+
+def test_data_under_a_blank_header_is_rejected(tmp_path):
+    """Data in a column with no header must not be silently dropped."""
+    from openpyxl import load_workbook
+
+    path = create_workbook(tmp_path / "blank_header.xlsx")
+
+    workbook = load_workbook(path)
+    worksheet = workbook.active
+    worksheet.cell(
+        row=2,
+        column=len(EXPECTED_HEADERS) + 1,
+        value="orphan value",
+    )
+    workbook.save(path)
+    workbook.close()
+
+    with pytest.raises(AGIWorkbookValidationError) as exc:
+        parse_agi_workbook(path)
+
+    assert "no header" in str(exc.value)

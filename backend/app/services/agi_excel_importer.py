@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 
 EXPECTED_HEADERS = (
@@ -492,6 +493,8 @@ def parse_agi_workbook(
         errors: list[str] = []
         parsed_rows: list[ParsedTransactionRow] = []
 
+        mapped_indexes = set(header_indexes.values())
+
         for row_number, cells in enumerate(
             worksheet.iter_rows(
                 min_row=2,
@@ -503,6 +506,20 @@ def parse_agi_workbook(
                 header: cells[index].value
                 for header, index in header_indexes.items()
             }
+
+            unmapped_columns = [
+                get_column_letter(index + 1)
+                for index, cell in enumerate(cells)
+                if index not in mapped_indexes
+                and not _is_blank(cell.value)
+            ]
+
+            if unmapped_columns:
+                errors.append(
+                    f"Row {row_number}: data found in columns with no "
+                    f"header: {', '.join(unmapped_columns)}."
+                )
+                continue
 
             if all(
                 _is_blank(value)
